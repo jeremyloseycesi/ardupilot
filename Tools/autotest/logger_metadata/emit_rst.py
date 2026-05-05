@@ -30,60 +30,78 @@ This is a list of log messages which may be present in logs produced and stored 
     def emit(self, doccos, enumerations):
         self.start()
         for docco in doccos:
-            print('.. _%s:' % docco.name, file=self.fh)
-            print("", file=self.fh)
-            desc = docco.description
-            print(docco.name, file=self.fh)
-            print("~" * len(docco.name), file=self.fh)
-            if desc is not None:
-                print("\n%s\n" % desc, file=self.fh)
-
-            rows = []
-            for f in docco.fields_order:
-                # Populate the description column
-                if "description" in docco.fields[f]:
-                    fdesc = docco.fields[f]["description"]
-                else:
-                    fdesc = ""
-                # Initialise Type/Unit and check for enum/bitfields
-                ftypeunit = ""
-                fieldnamething = None
-                if "bitmaskenum" in docco.fields[f]:
-                    fieldnamething = "bitmaskenum"
-                    table_label = "Bitmask values"
-                    ftypeunit = "bitmask"
-                elif "valueenum" in docco.fields[f]:
-                    fieldnamething = "valueenum"
-                    table_label = "Values"
-                    ftypeunit = "enum"
-                # If an enum/bitmask is defined, build the table
-                if fieldnamething is not None:
-                    enum_name = docco.fields[f][fieldnamething]
-                    if enum_name not in enumerations:
-                        raise Exception("Unknown enum (%s) (have %s)" %
-                                        (enum_name, "\n".join(sorted(enumerations.keys()))))
-                    enumeration = enumerations[enum_name]
-                    bitmaskrows = []
-                    for enumentry in enumeration.entries:
-                        # print("enumentry: %s" % str(enumentry))
-                        comment = enumentry.comment
-                        if comment is None:
-                            comment = ""
-                        bitmaskrows.append([enumentry.name, str(enumentry.value), comment])
-                    fdesc += "\n%s:\n\n%s" % (table_label, self.tablify(bitmaskrows))
-                # Populate the Type/Units column
-                if "units" in docco.fields[f] and docco.fields[f]["units"] != "":
-                    ftypeunit = docco.fields[f]["units"]
-                elif "fmt" in docco.fields[f] and "char" in docco.fields[f]["fmt"]:
-                    ftypeunit = docco.fields[f]["fmt"]
-                # Add the new row
-                rows.append([f, ftypeunit, fdesc])
-
+            self._emit_docco_header(docco)
+            rows = self._build_field_rows(docco, enumerations)
             if rows:
                 print(self.tablify(rows), file=self.fh)
-
             print("", file=self.fh)
         self.stop()
+
+    def _emit_docco_header(self, docco):
+        """Emit the header section for a docco."""
+        print('.. _%s:' % docco.name, file=self.fh)
+        print("", file=self.fh)
+        print(docco.name, file=self.fh)
+        print("~" * len(docco.name), file=self.fh)
+        if docco.description is not None:
+            print("\n%s\n" % docco.description, file=self.fh)
+
+    def _build_field_rows(self, docco, enumerations):
+        """Build rows for all fields in a docco."""
+        rows = []
+        for f in docco.fields_order:
+            fdesc = self._get_field_description(docco.fields[f])
+            ftypeunit = self._get_field_type_unit(docco.fields[f], enumerations, fdesc)
+            # Update fdesc if enum/bitmask table was added
+            if isinstance(ftypeunit, tuple):
+                ftypeunit, fdesc = ftypeunit
+            rows.append([f, ftypeunit, fdesc])
+        return rows
+
+    def _get_field_description(self, field):
+        """Get the description for a field."""
+        return field.get("description", "")
+
+    def _get_field_type_unit(self, field, enumerations, fdesc):
+        """Get the type/unit for a field, including enum/bitmask tables."""
+        ftypeunit = ""
+        enum_table = self._build_enum_table(field, enumerations)
+        
+        if enum_table:
+            fieldnamething, table_label, ftypeunit_base = enum_table
+            fdesc_updated = fdesc + "\n%s:\n\n%s" % (table_label, self._create_enum_table(field[fieldnamething], enumerations))
+            ftypeunit = ftypeunit_base
+            return (ftypeunit, fdesc_updated)
+        
+        # No enum/bitmask, check for units or format
+        if "units" in field and field["units"] != "":
+            ftypeunit = field["units"]
+        elif "fmt" in field and "char" in field["fmt"]:
+            ftypeunit = field["fmt"]
+        
+        return ftypeunit
+
+    def _build_enum_table(self, field, enumerations):
+        """Check if field has enum/bitmask and return relevant info."""
+        if "bitmaskenum" in field:
+            return ("bitmaskenum", "Bitmask values", "bitmask")
+        elif "valueenum" in field:
+            return ("valueenum", "Values", "enum")
+        return None
+
+    def _create_enum_table(self, enum_name, enumerations):
+        """Create a table for enum/bitmask values."""
+        if enum_name not in enumerations:
+            raise Exception("Unknown enum (%s) (have %s)" %
+                            (enum_name, "\n".join(sorted(enumerations.keys()))))
+        
+        enumeration = enumerations[enum_name]
+        bitmaskrows = []
+        for enumentry in enumeration.entries:
+            comment = enumentry.comment if enumentry.comment is not None else ""
+            bitmaskrows.append([enumentry.name, str(enumentry.value), comment])
+        
+        return self.tablify(bitmaskrows)
 
     def stop(self):
         print(self.postface(), file=self.fh)

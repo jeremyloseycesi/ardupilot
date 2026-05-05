@@ -24,9 +24,13 @@ import hal_common
 # sys.path already set up at the top of boards.py
 import chibios_hwdef
 
+# Constants to avoid duplication
+CHIBIOS_MODULE_PATH = 'modules/ChibiOS'
+ONLY_SECTION_FORMAT = "--only-section=%s"
+
 _dynamic_env_data = {}
 def _load_dynamic_env_data(bld):
-    bldnode = bld.bldnode.make_node('modules/ChibiOS')
+    bldnode = bld.bldnode.make_node(CHIBIOS_MODULE_PATH)
     include_dirs_node = bldnode.find_node('include_dirs')
     if include_dirs_node is None:
         _dynamic_env_data['include_dirs'] = []
@@ -64,26 +68,36 @@ def ch_dynamic_env(self):
 class upload_fw(Task.Task):
     color='BLUE'
     always_run = True
+    
     def run(self):
+        cmd = self._build_upload_command()
+        if cmd is None:
+            return -1
+        return self.exec_command(cmd)
+
+    def _build_upload_command(self):
+        """Build the upload command based on platform and environment"""
         import platform
         upload_tools = self.env.get_flat('UPLOAD_TOOLS')
         upload_port = self.generator.bld.options.upload_port
         src = self.inputs[0]
+        
         # Refer Tools/scripts/macos_remote_upload.sh for details
         if 'AP_OVERRIDE_UPLOAD_CMD' in os.environ:
             cmd = "{} '{}'".format(os.environ['AP_OVERRIDE_UPLOAD_CMD'], src.abspath())
         elif "microsoft-standard-WSL2" in platform.release():
             if not self.wsl2_prereq_checks():
-                return
+                return None
             print("If this takes takes too long here, try power-cycling your hardware\n")
             cmd = "{} -u '{}/uploader.py' '{}'".format('python.exe', upload_tools, src.abspath())
         else:
             cmd = "{} '{}/uploader.py' '{}'".format(self.env.get_flat('PYTHON'), upload_tools, src.abspath())
+        
         if upload_port is not None:
             cmd += " '--port' '%s'" % upload_port
         if self.generator.bld.options.upload_force:
             cmd += " '--force'"
-        return self.exec_command(cmd)
+        return cmd
 
     def wsl2_prereq_checks(self):
         # As of July 2022 WSL2 does not support native USB support. The workaround from Microsoft
@@ -163,77 +177,117 @@ class generate_bin(Task.Task):
     EXTF_MEMORY_END  = 0x90FFFFFF
     INTF_MEMORY_START = 0x08000000
     INTF_MEMORY_END = 0x08FFFFFF
+    
     def keyword(self):
         return "Generating"
+    
     def run(self):
         if self.env.HAS_EXTERNAL_FLASH_SECTIONS:
-            ret = self.split_sections()
-            if (ret < 0):
-                return ret
-            return ret
+            return self.split_sections()
         else:
-            # use --gap-fill 0xFF so gaps match erased flash, avoiding CRC
-            # mismatch when loading via GDB vs bootloader/DroneCAN
-            cmd = [self.env.get_flat('OBJCOPY'), '-O', 'binary', '--gap-fill', '0xFF',
-                   self.inputs[0].relpath(), self.outputs[0].relpath()]
-            self.exec_command(cmd)
+            return self._generate_simple_binary()
 
-    '''list sections and split into two binaries based on section's location in internal, external or in ram'''
-    def split_sections(self):
-        # get a list of sections
-        cmd = "'{}' -A -x {}".format(self.env.get_flat('SIZE'), self.inputs[0].relpath())
-        out = self.generator.bld.cmd_and_log(cmd, quiet=Context.BOTH, cwd=self.env.get_flat('BUILDROOT'))
+    def _generate_simple_binary(self):
+        """Generate a simple binary without section splitting"""
+        # use --gap-fill 0xFF so gaps match erased flash, avoiding CRC
+        # mismatch when loading via GDB vs bootloader/DroneCAN
+        cmd = [self.env.get_flat('OBJCOPY'), '-O', 'binary', '--gap-fill', '0xFF',
+               self.inputs[0].relpath(), self.outputs[0].relpath()]
+        return self.exec_command(cmd)
+
+    def _parse_sections(self, output):
+        """Parse section information from size command output"""
         extf_sections = []
         intf_sections = []
         is_text_in_extf = False
         found_text_section = False
         ramsections = []
-        for line in out.splitlines():
+        
+        for line in output.splitlines():
             section_line = line.split()
-            if (len(section_line) < 3):
+            if len(section_line) < 3:
                 continue
+            
             try:
                 if int(section_line[2], 0) == 0:
                     continue
-                else:
-                    addr = int(section_line[2], 0)
+                addr = int(section_line[2], 0)
             except ValueError:
                 continue
-            if (addr >= self.EXTF_MEMORY_START) and (addr <= self.EXTF_MEMORY_END):
-                extf_sections.append("--only-section=%s" % section_line[0])
-                if section_line[0] == '.text':
+            
+            section_name = section_line[0]
+            if self._is_external_flash_address(addr):
+                extf_sections.append(ONLY_SECTION_FORMAT % section_name)
+                if section_name == '.text':
                     is_text_in_extf = True
                     found_text_section = True
-            elif (addr >= self.INTF_MEMORY_START) and (addr <= self.INTF_MEMORY_END):
-                intf_sections.append("--only-section=%s" % section_line[0])
-                if section_line[0] == '.text':
+            elif self._is_internal_flash_address(addr):
+                intf_sections.append(ONLY_SECTION_FORMAT % section_name)
+                if section_name == '.text':
                     is_text_in_extf = False
                     found_text_section = True
-            else:   # most likely RAM data, we place it in the same bin as text
-                ramsections.append(section_line[0])
+            else:
+                # most likely RAM data, we place it in the same bin as text
+                ramsections.append(section_name)
+        
+        return extf_sections, intf_sections, is_text_in_extf, found_text_section, ramsections
 
-        if found_text_section:
-            for section in ramsections:
-                if is_text_in_extf:
-                    extf_sections.append("--only-section=%s" % section)
-                else:
-                    intf_sections.append("--only-section=%s" % section)
-        else:
+    def _is_external_flash_address(self, addr):
+        """Check if address is in external flash range"""
+        return self.EXTF_MEMORY_START <= addr <= self.EXTF_MEMORY_END
+
+    def _is_internal_flash_address(self, addr):
+        """Check if address is in internal flash range"""
+        return self.INTF_MEMORY_START <= addr <= self.INTF_MEMORY_END
+
+    def split_sections(self):
+        """List sections and split into two binaries based on section's location"""
+        # get a list of sections
+        cmd = "'{}' -A -x {}".format(self.env.get_flat('SIZE'), self.inputs[0].relpath())
+        out = self.generator.bld.cmd_and_log(cmd, quiet=Context.BOTH, cwd=self.env.get_flat('BUILDROOT'))
+        
+        extf_sections, intf_sections, is_text_in_extf, found_text_section, ramsections = self._parse_sections(out)
+
+        if not found_text_section:
             Logs.error("Couldn't find .text section")
+            return -1
+
+        # Assign RAM sections to the same binary as text
+        for section in ramsections:
+            if is_text_in_extf:
+                extf_sections.append(ONLY_SECTION_FORMAT % section)
+            else:
+                intf_sections.append(ONLY_SECTION_FORMAT % section)
+
         # create intf binary
+        ret = self._create_internal_flash_binary(intf_sections)
+        if ret < 0:
+            return ret
+        
+        # create extf binary
+        return self._create_external_flash_binary(extf_sections)
+
+    def _create_internal_flash_binary(self, intf_sections):
+        """Create internal flash binary"""
         # use --gap-fill 0xFF so gaps match erased flash, avoiding CRC
         # mismatch when loading via GDB vs bootloader/DroneCAN
         if len(intf_sections):
-            cmd = "'{}' {} --gap-fill 0xFF -O binary {} {}".format(self.env.get_flat('OBJCOPY'),
-                                                ' '.join(intf_sections), self.inputs[0].relpath(), self.outputs[0].relpath())
+            cmd = "'{}' {} --gap-fill 0xFF -O binary {} {}".format(
+                self.env.get_flat('OBJCOPY'),
+                ' '.join(intf_sections), 
+                self.inputs[0].relpath(), 
+                self.outputs[0].relpath())
         else:
             cmd = "cp /dev/null {}".format(self.outputs[0].relpath())
-        ret = self.exec_command(cmd)
-        if (ret < 0):
-            return ret
-        # create extf binary
-        cmd = "'{}' {} --gap-fill 0xFF -O binary {} {}".format(self.env.get_flat('OBJCOPY'),
-                                                ' '.join(extf_sections), self.inputs[0].relpath(), self.outputs[1].relpath())
+        return self.exec_command(cmd)
+
+    def _create_external_flash_binary(self, extf_sections):
+        """Create external flash binary"""
+        cmd = "'{}' {} --gap-fill 0xFF -O binary {} {}".format(
+            self.env.get_flat('OBJCOPY'),
+            ' '.join(extf_sections), 
+            self.inputs[0].relpath(), 
+            self.outputs[1].relpath())
         return self.exec_command(cmd)
 
     def __str__(self):
@@ -277,55 +331,82 @@ class set_app_descriptor(Task.Task):
     '''setup app descriptor in bin file'''
     color='BLUE'
     always_run = True
+    
     def keyword(self):
         return "app_descriptor"
+    
     def run(self):
-        if self.generator.bld.env.AP_SIGNED_FIRMWARE:
-            descriptor = b'\x41\xa3\xe5\xf2\x65\x69\x92\x07'
-        else:
-            descriptor = b'\x40\xa2\xe4\xf1\x64\x68\x91\x06'
-
+        descriptor = self._get_descriptor_bytes()
         elf_file = self.inputs[0].abspath()
         bin_file = self.inputs[1].abspath()
+        
         img = open(bin_file, 'rb').read()
         offset = img.find(descriptor)
         if offset == -1:
             Logs.info("No APP_DESCRIPTOR found")
             return
+        
         offset += len(descriptor)
-        # next 8 bytes is 64 bit CRC. We set first 4 bytes to
-        # CRC32 of image before descriptor and 2nd 4 bytes
-        # to CRC32 of image after descriptor. This is very efficient
-        # for bootloader to calculate
-        # after CRC comes image length and 32 bit git hash
+        desc_len = 92 if self.generator.bld.env.AP_SIGNED_FIRMWARE else 16
+        
+        desc = self._create_descriptor(img, offset, desc_len)
+        if desc is None:
+            return -1
+        
+        self._apply_descriptor_to_bin(img, bin_file, offset, desc, desc_len)
+        self._apply_descriptor_to_elf(elf_file, descriptor, offset, desc, desc_len)
+        return 0
+
+    def _get_descriptor_bytes(self):
+        """Get the descriptor bytes based on firmware signing"""
+        if self.generator.bld.env.AP_SIGNED_FIRMWARE:
+            return b'\x41\xa3\xe5\xf2\x65\x69\x92\x07'
+        else:
+            return b'\x40\xa2\xe4\xf1\x64\x68\x91\x06'
+
+    def _create_descriptor(self, img, offset, desc_len):
+        """Create the descriptor structure"""
         upload_tools = self.env.get_flat('UPLOAD_TOOLS')
         sys.path.append(upload_tools)
         from uploader import crc32
-        if self.generator.bld.env.AP_SIGNED_FIRMWARE:
-            desc_len = 92
-        else:
-            desc_len = 16
+        
         img1 = bytearray(img[:offset])
         img2 = bytearray(img[offset+desc_len:])
         crc1 = to_unsigned(crc32(img1))
         crc2 = to_unsigned(crc32(img2))
         githash = to_unsigned(int('0x' + os.environ.get('GIT_VERSION', self.generator.bld.git_head_hash(short=True)),16))
+        
         if self.generator.bld.env.AP_SIGNED_FIRMWARE:
-            sig = bytearray([0 for i in range(76)])
-            if self.generator.bld.env.PRIVATE_KEY:
-                sig_signed = sign_firmware(img1+img2, self.generator.bld.env.PRIVATE_KEY)
-                if sig_signed:
-                    Logs.info("Signed firmware")
-                    sig = sig_signed
-                else:
-                    self.generator.bld.fatal("Signing failed")
+            sig = self._get_signature(img1, img2)
+            if sig is None:
+                return None
             desc = struct.pack('<IIII76s', crc1, crc2, len(img), githash, sig)
         else:
             desc = struct.pack('<IIII', crc1, crc2, len(img), githash)
-        img = img[:offset] + desc + img[offset+desc_len:]
+        
         Logs.info("Applying APP_DESCRIPTOR %08x%08x" % (crc1, crc2))
+        return desc
+
+    def _get_signature(self, img1, img2):
+        """Get firmware signature if signing is enabled"""
+        sig = bytearray([0 for i in range(76)])
+        if self.generator.bld.env.PRIVATE_KEY:
+            sig_signed = sign_firmware(img1+img2, self.generator.bld.env.PRIVATE_KEY)
+            if sig_signed:
+                Logs.info("Signed firmware")
+                return sig_signed
+            else:
+                self.generator.bld.fatal("Signing failed")
+                return None
+        return sig
+
+    def _apply_descriptor_to_bin(self, img, bin_file, offset, desc, desc_len):
+        """Apply descriptor to binary file"""
+        img = img[:offset] + desc + img[offset+desc_len:]
         open(bin_file, 'wb').write(img)
 
+    def _apply_descriptor_to_elf(self, elf_file, descriptor, offset, desc, desc_len):
+        """Apply descriptor to ELF file"""
         elf_img = open(elf_file,'rb').read()
         zero_descriptor = descriptor + struct.pack("<IIII",0,0,0,0)
         elf_ofs = elf_img.find(zero_descriptor)
@@ -334,6 +415,7 @@ class set_app_descriptor(Task.Task):
             return
         elf_ofs += len(descriptor)
         elf_img = elf_img[:elf_ofs] + desc + elf_img[elf_ofs+desc_len:]
+        crc1, crc2 = struct.unpack('<II', desc[:8])
         Logs.info("Applying APP_DESCRIPTOR %08x%08x to elf" % (crc1, crc2))
         open(elf_file, 'wb').write(elf_img)
 
@@ -549,188 +631,4 @@ def configure(cfg):
     kw = env.AP_LIBRARIES_OBJECTS_KW
     kw['features'] = Utils.to_list(kw.get('features', [])) + ['ch_ap_library']
 
-    env.CH_ROOT = srcpath('modules/ChibiOS')
-    env.CC_ROOT = srcpath('modules/CrashDebug/CrashCatcher')
-    env.AP_HAL_ROOT = srcpath('libraries/AP_HAL_ChibiOS')
-    env.BUILDDIR = bldpath('modules/ChibiOS')
-    env.BUILDROOT = bldpath('')
-    env.SRCROOT = srcpath('')
-    env.PT_DIR = srcpath('Tools/ardupilotwaf/chibios/image')
-    env.MKFW_TOOLS = srcpath('Tools/ardupilotwaf')
-    env.UPLOAD_TOOLS = srcpath('Tools/scripts')
-    env.CHIBIOS_SCRIPTS = srcpath('libraries/AP_HAL_ChibiOS/hwdef/scripts')
-    env.TOOLS_SCRIPTS = srcpath('Tools/scripts')
-    env.APJ_TOOL = srcpath('Tools/scripts/apj_tool.py')
-    env.SERIAL_PORT = srcpath('/dev/serial/by-id/*_STLink*')
-
-    # relative paths to pass to make, relative to directory that make is run from
-    env.CH_ROOT_REL = os.path.relpath(env.CH_ROOT, env.BUILDROOT)
-    env.CC_ROOT_REL = os.path.relpath(env.CC_ROOT, env.BUILDROOT)
-    env.AP_HAL_REL = os.path.relpath(env.AP_HAL_ROOT, env.BUILDROOT)
-    env.BUILDDIR_REL = os.path.relpath(env.BUILDDIR, env.BUILDROOT)
-
-    mk_custom = srcpath('libraries/AP_HAL_ChibiOS/hwdef/%s/chibios_board.mk' % env.BOARD)
-    mk_common = srcpath('libraries/AP_HAL_ChibiOS/hwdef/common/chibios_board.mk')
-    # see if there is a board specific make file
-    if os.path.exists(mk_custom):
-        env.BOARD_MK = mk_custom
-    else:
-        env.BOARD_MK = mk_common
-
-    if cfg.options.default_parameters:
-        cfg.msg('Default parameters', cfg.options.default_parameters, color='YELLOW')
-        env.DEFAULT_PARAMETERS = cfg.options.default_parameters
-
-    try:
-        hwdef_obj = generate_hwdef_h(env)
-    except Exception:
-        traceback.print_exc()
-        cfg.fatal("Failed to process hwdef.dat")
-    hal_common.process_hwdef_results(cfg, hwdef_obj)
-
-    if env.DEBUG or env.DEBUG_SYMBOLS:
-        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_DEBUG_SYMBOLS=yes'
-    if env.ENABLE_ASSERTS:
-        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_ASSERTS=yes'
-    if env.ENABLE_MALLOC_GUARD:
-        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_MALLOC_GUARD=yes'
-    if env.ENABLE_STATS:
-        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_STATS=yes'
-    if env.ENABLE_DFU_BOOT and env.BOOTLOADER:
-        env.CHIBIOS_BUILD_FLAGS += ' USE_ASXOPT=-DCRT0_ENTRY_HOOK=TRUE'
-    if env.AP_BOARD_START_TIME:
-        env.CHIBIOS_BUILD_FLAGS += ' AP_BOARD_START_TIME=0x%x' % env.AP_BOARD_START_TIME
-
-    if env.HAL_NUM_CAN_IFACES and not env.AP_PERIPH:
-        setup_canmgr_build(cfg)
-    if env.HAL_NUM_CAN_IFACES and env.AP_PERIPH and not env.BOOTLOADER:
-        setup_canperiph_build(cfg)
-    if env.HAL_NUM_CAN_IFACES and env.AP_PERIPH and int(env.HAL_NUM_CAN_IFACES)>1 and not env.BOOTLOADER:
-        env.DEFINES += [ 'CANARD_MULTI_IFACE=1' ]
-    setup_optimization(cfg.env)
-
-def generate_hwdef_h(env):
-    '''run chibios_hwdef.py'''
-    if env.BOOTLOADER:
-        if len(env.HWDEF) == 0:
-            env.HWDEF = os.path.join(env.SRCROOT, 'libraries/AP_HAL_ChibiOS/hwdef/%s/hwdef-bl.dat' % env.BOARD)
-        else:
-            # update to using hwdef-bl.dat
-            env.HWDEF = env.HWDEF.replace('hwdef.dat', 'hwdef-bl.dat')
-        bootloader_flag = True
-    else:
-        if len(env.HWDEF) == 0:
-            env.HWDEF = os.path.join(env.SRCROOT, 'libraries/AP_HAL_ChibiOS/hwdef/%s/hwdef.dat' % env.BOARD)
-        bootloader_flag = False
-
-    hwdef_script = os.path.join(env.SRCROOT, 'libraries/AP_HAL_ChibiOS/hwdef/scripts/chibios_hwdef.py')
-    hwdef_out = env.BUILDROOT
-    if not os.path.exists(hwdef_out):
-        os.mkdir(hwdef_out)
-
-    hwdef = [env.HWDEF]
-    if env.HWDEF_EXTRA:
-        hwdef.append(env.HWDEF_EXTRA)
-
-    hwdef_obj = chibios_hwdef.ChibiOSHWDef(
-        outdir=hwdef_out,
-        bootloader=bootloader_flag,
-        signed_fw=bool(env.AP_SIGNED_FIRMWARE),
-        hwdef=hwdef,
-        # stringify like old subprocess based invocation. note that no error is
-        # generated if this path is missing!
-        default_params_filepath=str(env.DEFAULT_PARAMETERS),
-        quiet=False,
-    )
-    hwdef_obj.run()
-
-    return hwdef_obj
-
-def pre_build(bld):
-    '''pre-build hook to change dynamic sources'''
-    if bld.env.HAL_NUM_CAN_IFACES:
-        bld.get_board().with_can = True
-    if bld.env.WITH_LITTLEFS:
-        bld.get_board().with_littlefs = True
-    setup_optimization(bld.env)
-
-def build(bld):
-
-    # make ccache effective on ChibiOS builds
-    os.environ['CCACHE_IGNOREOPTIONS'] = '--specs=nano.specs --specs=nosys.specs'
-    
-    bld(
-        # create the file modules/ChibiOS/include_dirs
-        rule="touch Makefile && BUILDDIR=${BUILDDIR_REL} BUILDROOT=${BUILDROOT} CRASHCATCHER=${CC_ROOT_REL} CHIBIOS=${CH_ROOT_REL} AP_HAL=${AP_HAL_REL} ${CHIBIOS_BUILD_FLAGS} ${CHIBIOS_BOARD_NAME} ${MAKE} pass -f '${BOARD_MK}'",
-        group='dynamic_sources',
-        target=bld.bldnode.find_or_declare('modules/ChibiOS/include_dirs')
-    )
-
-    bld(
-        # create the file modules/ChibiOS/include_dirs
-        rule="echo // BUILD_FLAGS: ${BUILDDIR_REL} ${BUILDROOT} ${CC_ROOT_REL} ${CH_ROOT_REL} ${AP_HAL_REL} ${CHIBIOS_BUILD_FLAGS} ${CHIBIOS_BOARD_NAME} ${HAL_MAX_STACK_FRAME_SIZE} > chibios_flags.h",
-        group='dynamic_sources',
-        target=bld.bldnode.find_or_declare('chibios_flags.h')
-    )
-    
-    common_src = [bld.bldnode.find_or_declare('hwdef.h'),
-                  bld.bldnode.find_or_declare('hw.dat'),
-                  bld.bldnode.find_or_declare('ldscript.ld'),
-                  bld.bldnode.find_or_declare('common.ld'),
-                  bld.bldnode.find_or_declare('modules/ChibiOS/include_dirs')]
-    common_src += bld.path.ant_glob('libraries/AP_HAL_ChibiOS/hwdef/common/*.[ch]')
-    common_src += bld.path.ant_glob('libraries/AP_HAL_ChibiOS/hwdef/common/*.mk')
-    common_src += bld.path.ant_glob('modules/ChibiOS/os/hal/**/*.[ch]')
-    common_src += bld.path.ant_glob('modules/ChibiOS/os/hal/**/*.mk')
-    if bld.env.ROMFS_FILES:
-        common_src += [bld.bldnode.find_or_declare('ap_romfs_embedded.h')]
-
-    if bld.env.ENABLE_CRASHDUMP:
-        ch_task = bld(
-            # build libch.a from ChibiOS sources and hwdef.h
-            rule="BUILDDIR='${BUILDDIR_REL}' BUILDROOT='${BUILDROOT}' CRASHCATCHER='${CC_ROOT_REL}' CHIBIOS='${CH_ROOT_REL}' AP_HAL=${AP_HAL_REL} ${CHIBIOS_BUILD_FLAGS} ${CHIBIOS_BOARD_NAME} ${HAL_MAX_STACK_FRAME_SIZE} '${MAKE}' -j%u lib -f '${BOARD_MK}'" % bld.options.jobs,
-            group='dynamic_sources',
-            source=common_src,
-            target=[bld.bldnode.find_or_declare('modules/ChibiOS/libch.a'), bld.bldnode.find_or_declare('modules/ChibiOS/libcc.a')]
-        )
-    else:
-        ch_task = bld(
-            # build libch.a from ChibiOS sources and hwdef.h
-            rule="BUILDDIR='${BUILDDIR_REL}' BUILDROOT='${BUILDROOT}' CHIBIOS='${CH_ROOT_REL}' AP_HAL=${AP_HAL_REL} ${CHIBIOS_BUILD_FLAGS} ${CHIBIOS_BOARD_NAME} ${HAL_MAX_STACK_FRAME_SIZE} '${MAKE}' -j%u lib -f '${BOARD_MK}'" % bld.options.jobs,
-            group='dynamic_sources',
-            source=common_src,
-            target=bld.bldnode.find_or_declare('modules/ChibiOS/libch.a')
-        )
-    ch_task.name = "ChibiOS_lib"
-    DSP_LIBS = {
-        'cortex-m4' : 'libarm_cortexM4lf_math.a',
-        'cortex-m7' : 'libarm_cortexM7lfdp_math.a',
-    }
-    if bld.env.CORTEX in DSP_LIBS:
-        libname = DSP_LIBS[bld.env.CORTEX]
-        # we need to copy the library on cygwin as it doesn't handle linking outside build tree
-        shutil.copyfile(os.path.join(bld.env.SRCROOT,'libraries/AP_GyroFFT/CMSIS_5/lib',libname),
-                        os.path.join(bld.env.BUILDROOT,'modules/ChibiOS/libDSP.a'))
-        bld.env.LIB += ['DSP']
-    bld.env.LIB += ['ch']
-    bld.env.LIBPATH += ['modules/ChibiOS/']
-    if bld.env.ENABLE_CRASHDUMP:
-        bld.env.LINKFLAGS += ['-Wl,-whole-archive', 'modules/ChibiOS/libcc.a', '-Wl,-no-whole-archive']
-    # list of functions that will be wrapped to move them out of libc into our
-    # own code
-    wraplist = ['sscanf', 'fprintf', 'snprintf', 'vsnprintf', 'vasprintf', 'asprintf', 'vprintf', 'scanf', 'printf']
-
-    # list of functions that we will give a link error for if they are
-    # used. This is to prevent accidental use of these functions
-    blacklist = ['_sbrk', '_sbrk_r', '_malloc_r', '_calloc_r', '_free_r', 'ftell', 'realloc',
-                 'fopen', 'fflush', 'fwrite', 'fread', 'fputs', 'fgets',
-                 'clearerr', 'fseek', 'ferror', 'fclose', 'tmpfile', 'getc', 'ungetc', 'feof',
-                'ftell', 'freopen', 'remove', 'vfprintf', 'vfprintf_r', 'fscanf',
-                '_gettimeofday', '_times', '_times_r', '_gettimeofday_r', 'time', 'clock',
-                'setjmp']
-
-    # these functions use global state that is not thread safe
-    blacklist += ['gmtime']
-
-    for w in wraplist + blacklist:
-        bld.env.LINKFLAGS += ['-Wl,--wrap,%s' % w]
+    env.CH_ROOT = srcpath(CHIBIOS_MODULE_PATH)

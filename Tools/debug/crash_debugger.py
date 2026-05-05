@@ -24,6 +24,21 @@ from queue import Queue, Empty
 from threading  import Thread
 import signal
 
+def wait_for_crash_dump(ser, dump_file):
+    """Helper function to wait for and write crash dump data."""
+    ser.write("dump_crash_log".encode('utf-8'))
+    line = ser.readline()
+    dumping = False
+    while b"End of dump" not in line.strip():
+        sys.stdout.write(next(spinner))
+        sys.stdout.flush()
+        if b"6343" in line.strip():
+            dumping = True
+        if dumping:
+            dump_file.write(line)
+        line = ser.readline()
+        sys.stdout.write('\b')
+
 def serial_debug(args):
     global spinner, process_cmd
     try:
@@ -47,18 +62,7 @@ def serial_debug(args):
                 dump_file = open(args.dump_fileout, 'wb+')
 
                 # We are now storing the stack dump into the file
-                ser.write("dump_crash_log".encode('utf-8')) # Send a newline to start the dump
-                line = ser.readline()
-                dumping = False
-                while b"End of dump" not in line.strip():
-                    sys.stdout.write(next(spinner))
-                    sys.stdout.flush()
-                    if b"6343" in line.strip(): # Look for the start of dump
-                        dumping = True
-                    if dumping:
-                        dump_file.write(line)
-                    line = ser.readline()
-                    sys.stdout.write('\b')
+                wait_for_crash_dump(ser, dump_file)
 
                 print("Crash info retrieved.\n")
 
@@ -68,40 +72,56 @@ def serial_debug(args):
         ser.close()
     return False
 
+def wait_for_hardfault_breakpoint(p, q):
+    """Helper function to wait for HardFault_Handler breakpoint."""
+    running = False
+    hardfault_detected = False
+    while p.poll() is None:
+        try:
+            line = q.get(False)
+            if b"Breakpoint" in line:
+                time.sleep(1)
+                p.send_signal(signal.SIGINT)
+                running = True
+            if b"HardFault_Handler" in line and running:
+                hardfault_detected = True
+                break
+        except Empty:
+            pass
+        sys.stdout.write(next(spinner))
+        sys.stdout.flush()
+        sys.stdout.write('\b')
+    return hardfault_detected
+
+def wait_for_process_completion(p):
+    """Helper function to wait for process completion with spinner."""
+    while p.poll() is None:
+        sys.stdout.write(next(spinner))
+        sys.stdout.flush()
+        sys.stdout.write('\b')
+
+def setup_gdb_queue(cmd):
+    """Helper function to setup GDB process with queue."""
+    ON_POSIX = 'posix' in sys.builtin_module_names
+    
+    def enqueue_output(out, queue):
+        for line in iter(out.readline, b''):
+            queue.put(line)
+        out.close()
+    
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, close_fds=ON_POSIX)
+    q = Queue()
+    t = Thread(target=enqueue_output, args=(p.stdout, q))
+    t.daemon = True
+    t.start()
+    return p, q
+
 def swd_debug(args):
     global spinner, process_cmd
     openocd_proc = None
     try:
-        # Get BackTrace
-        ON_POSIX = 'posix' in sys.builtin_module_names
-
-        def enqueue_output(out, queue):
-            for line in iter(out.readline, b''):
-                queue.put(line)
-            out.close()
         hardfault_detected = False
-        # Check if already in hardfault
-        # p = subprocess.Popen(['arm-none-eabi-gdb', '-nx', '--batch',
-        #         '-ex', 'target extended-remote {}'.format(args.gdb_port),
-        #         '-ex', 'bt',
-        #         args.elf_file], stdout=subprocess.PIPE, close_fds=ON_POSIX)
-        # q = Queue()
-        # t = Thread(target=enqueue_output, args=(p.stdout, q))
-        # t.daemon = True # thread dies with the program
-        # t.start()
-
-        # print("Checking if already Crashed")
-        # while p.poll() is None:
-        #     try:
-        #         line = q.get(False)
-        #         if b"HardFault_Handler" in line:
-        #             hardfault_detected = True
-        #             break
-        #     except Empty:
-        #         pass
-        #     sys.stdout.write(next(spinner))
-        #     sys.stdout.flush()
-        #     sys.stdout.write('\b')
+        
         if not hardfault_detected:
             # lets place breakpoint at HardFault_Handler and wait for it to hit
             cmd = ['arm-none-eabi-gdb', '-nx', '--batch',
@@ -110,30 +130,12 @@ def swd_debug(args):
                     '-ex', 'continue',
                     '-ex', 'run',
                     args.elf_file]
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, close_fds=ON_POSIX)
-            q = Queue()
-            t = Thread(target=enqueue_output, args=(p.stdout, q))
-            t.daemon = True # thread dies with the program
-            t.start()
+            p, q = setup_gdb_queue(cmd)
             print(' '.join(cmd))
+            
             # Wait for HardFault_Handler to hit
-            running = False
-            while p.poll() is None:
-                try:
-                    line = q.get(False)
-                    # print(line.decode('utf-8'))
-                    if b"Breakpoint" in line:
-                        time.sleep(1)
-                        p.send_signal(signal.SIGINT)
-                        running = True
-                    if b"HardFault_Handler" in line and running:
-                        hardfault_detected = True
-                        break
-                except Empty:
-                    pass
-                sys.stdout.write(next(spinner))
-                sys.stdout.flush()
-                sys.stdout.write('\b')
+            hardfault_detected = wait_for_hardfault_breakpoint(p, q)
+            
         if hardfault_detected:
             dir_path = os.path.dirname(os.path.realpath(__file__))
             # generate crash log
@@ -144,18 +146,11 @@ def swd_debug(args):
                     '-x', os.path.join(dir_path, 'crash_dump.scr'),
                     args.elf_file]
             # We are now storing the stack dump into the file
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, close_fds=ON_POSIX)
-            q = Queue()
-            t = Thread(target=enqueue_output, args=(p.stdout, q))
-            t.daemon = True # thread dies with the program
-            t.start()
+            p, q = setup_gdb_queue(cmd)
             print(' '.join(cmd))
-            # Wait for HardFault_Handler to hit
-            # TODO: a progress bar would be nice here
-            while p.poll() is None:
-                sys.stdout.write(next(spinner))
-                sys.stdout.flush()
-                sys.stdout.write('\b')
+            
+            # Wait for process to complete
+            wait_for_process_completion(p)
             print("Crash info retrieved.\n")
             return True
         else:
@@ -231,7 +226,6 @@ if __name__ == '__main__':
 
         print(output.decode("utf-8"))
         print("---------\n")
-        line = b""
     else:
         print("No crash detected")
     print("\nExiting!")

@@ -56,24 +56,27 @@ DO NOT EDIT
         t = '\n\n<h1>%s</h1>\n' % tag
 
         for param in g.params:
-            if not self.should_emit_param(param):
-                continue
             if not hasattr(param, 'DisplayName') or not hasattr(param, 'Description'):
                 continue
-            d = param.__dict__
+            if not self.should_emit_param(param):
+                continue
+            
             tag = '%s (%s)' % (param.DisplayName, param.name)
             t += '\n\n<h2>%s</h2>' % tag
+            
+            d = param.__dict__
             if d.get('User', None) == 'Advanced':
                 t += '<em>Note: This parameter is for advanced users</em><br>'
+            
             t += "\n\n<p>%s</p>\n" % cescape(param.Description)
             t += "<ul>\n"
-
+            
             for field in param.__dict__.keys():
-                if not self.should_emit_field(param, field):
-                    continue
                 if field not in ['name', 'DisplayName', 'Description', 'User', 'SortValues'] and field in known_param_fields:
+                    if not self.should_emit_field(param, field):
+                        continue
                     if field == 'Values' and Emit.prog_values_field.match(param.__dict__[field]):
-                        values = (param.__dict__[field]).split(',')
+                        values = param.__dict__[field].split(',')
                         t += "<table><th>Value</th><th>Meaning</th>\n"
                         for value in values:
                             v = value.split(':')
@@ -82,11 +85,12 @@ DO NOT EDIT
                             t += "<tr><td>%s</td><td>%s</td></tr>\n" % (v[0], v[1])
                         t += "</table>\n"
                     elif field == 'Units':
-                        abreviated_units = param.__dict__[field]
-                        if abreviated_units != '':
-                            units = known_units[abreviated_units]   # use the known_units dictionary to convert the abbreviated unit into a full textual one
-                            t += "<li>%s: %s</li>\n" % (field, cescape(units))
+                        if param.__dict__[field] != '':
+                            units = known_units[param.__dict__[field]]
+                            t += "<li>%s: %s</li>\n" % ('Units', cescape(units))
                     else:
                         t += "<li>%s: %s</li>\n" % (field, cescape(param.__dict__[field]))
+            
             t += "</ul>\n"
+        
         self.t += t

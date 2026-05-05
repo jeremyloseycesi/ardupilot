@@ -120,10 +120,16 @@ class LoggerDocco(object):
                 self.name = [self.name]
                 self.description = [self.description]
             # Replace any existing empty descriptions with empty strings
+            self._replace_none_descriptions()
+            # Extend the name and description lists
+            self._extend_name_and_description(name)
+
+        def _replace_none_descriptions(self):
             for i in range(0, len(self.description)):
                 if self.description[i] is None:
                     self.description[i] = ""
-            # Extend the name and description lists
+
+        def _extend_name_and_description(self, name):
             if isinstance(name, list):
                 self.name.extend(name)
                 self.description.extend([None] * len(name))
@@ -186,20 +192,27 @@ class LoggerDocco(object):
             ''' Check that the field ordering matches the defined fields '''
             fields = fields.split(",")
             # First check that the number of fields match
+            if not self._validate_field_count(fields):
+                sys.exit(1)
+            # Now check that each field name matches
+            if self._validate_field_names(fields):
+                sys.exit(1)
+
+        def _validate_field_count(self, fields):
             if len(fields) != len(self.fields_order):
                 print(f"Error: Mismatch in number of fields in message {self.name}: ", file=sys.stderr, end='')
                 print(f"{len(self.fields_order)} vs {len(fields)}", file=sys.stderr)
-                sys.exit(1)
-            # Now check that each field name matches
+                return False
+            return True
+
+        def _validate_field_names(self, fields):
             err = False
             for idx in range(0, len(fields)):
                 if fields[idx] != self.fields_order[idx]:
                     print(f"Error: Field order mismatch in log message {self.name}: ", file=sys.stderr, end='')
                     print(f"field={idx+1}: {fields[idx]} vs {self.fields_order[idx]}", file=sys.stderr)
                     err = True
-            # Exit if we had any name mismatch errors
-            if err:
-                sys.exit(1)
+            return err
 
         def set_fmts(self, fmts):
             # If no fields are defined, do nothing
@@ -210,6 +223,9 @@ class LoggerDocco(object):
                 print(f"Number of fmts don't match fields: msg={self.name} fmts={fmts} num_fields={len(self.fields_order)} {self.fields_order}")  # noqa:E501
                 return
             # Loop through the list
+            self._apply_fmts_to_fields(fmts)
+
+        def _apply_fmts_to_fields(self, fmts):
             for idx in range(0, len(fmts)):
                 if fmts[idx] in log_fmt_lookup:
                     self.fields[self.fields_order[idx]]["fmt"] = log_fmt_lookup[fmts[idx]]
@@ -225,37 +241,47 @@ class LoggerDocco(object):
                 print(f"Number of units/mults/fields don't match: msg={self.name} units={units} mults={mults} num_fields={len(self.fields_order)}")  # noqa:E501
                 return
             # Loop through the list
+            self._apply_units_to_fields(units, mults)
+
+        def _apply_units_to_fields(self, units, mults):
             for idx in range(0, len(units)):
-                # Get the index into fields from field_order
                 f = self.fields_order[idx]
-                # Convert unit char to base unit
-                if units[idx] in log_units_lookup:
-                    baseunit = log_units_lookup[units[idx]]
-                else:
-                    print(f"Unrecognised units character: {units[idx]} in message {self.name}")
+                baseunit = self._get_base_unit(units[idx])
+                if baseunit is None or baseunit == "":
                     continue
-                # Do nothing if this field has no unit defined
-                if baseunit == "":
+                mult_num = self._get_multiplier(mults[idx])
+                if mult_num is None:
                     continue
-                # Convert mult char to value
-                if mults[idx] in log_mult_lookup:
-                    mult = log_mult_lookup[mults[idx]]
-                    mult_num = float(mult)
-                else:
-                    print(f"Unrecognised multiplier character: {mults[idx]} in message {self.name}")
-                    continue
-                # Check if the defined format for this field contains its own multiplier
-                # If so, the presented value will be the base-unit directly
-                if 'fmt' in self.fields[f] and self.fields[f]['fmt'].endswith("* 100"):
-                    self.fields[f]["units"] = baseunit
-                elif 'fmt' in self.fields[f] and "latitude/longitude" in self.fields[f]['fmt']:
-                    self.fields[f]["units"] = baseunit
-                # Check if we have a defined prefix for this multiplier
-                elif mult_num in mult_prefix_lookup:
-                    self.fields[f]["units"] = f"{mult_prefix_lookup[mult_num]}{baseunit}"
-                # If all else fails, set the unit as the multiplier and base unit together
-                else:
-                    self.fields[f]["units"] = f"{mult} {baseunit}"
+                self._set_field_unit(f, baseunit, mult_num)
+
+        def _get_base_unit(self, unit_char):
+            if unit_char in log_units_lookup:
+                return log_units_lookup[unit_char]
+            else:
+                print(f"Unrecognised units character: {unit_char} in message {self.name}")
+                return None
+
+        def _get_multiplier(self, mult_char):
+            if mult_char in log_mult_lookup:
+                mult = log_mult_lookup[mult_char]
+                return float(mult)
+            else:
+                print(f"Unrecognised multiplier character: {mult_char} in message {self.name}")
+                return None
+
+        def _set_field_unit(self, field, baseunit, mult_num):
+            # Check if the defined format for this field contains its own multiplier
+            if 'fmt' in self.fields[field] and self.fields[field]['fmt'].endswith("* 100"):
+                self.fields[field]["units"] = baseunit
+            elif 'fmt' in self.fields[field] and "latitude/longitude" in self.fields[field]['fmt']:
+                self.fields[field]["units"] = baseunit
+            # Check if we have a defined prefix for this multiplier
+            elif mult_num in mult_prefix_lookup:
+                self.fields[field]["units"] = f"{mult_prefix_lookup[mult_num]}{baseunit}"
+            # If all else fails, set the unit as the multiplier and base unit together
+            else:
+                mult = log_mult_lookup.get(str(mult_num), str(mult_num))
+                self.fields[field]["units"] = f"{mult} {baseunit}"
 
     def populate_lookups(self):
         # Initialise the lookup tables
@@ -268,32 +294,40 @@ class LoggerDocco(object):
         section = "none"
         # Loop through the lines in the file
         for line in lines:
-            # Look for the start of fmt/unit/mult info
-            if line.startswith("Format characters"):
-                section = "fmt"
-            elif line.startswith("const struct UnitStructure"):
-                section = "units"
-            elif line.startswith("const struct MultiplierStructure"):
-                section = "mult"
-            # Read formats from code comment, e.g.:
-            #    b   : int8_t
-            elif section == "fmt":
-                if "*/" in line:
-                    section = "none"
-                else:
-                    parts = line.split(":")
-                    log_fmt_lookup[parts[0].strip()] = parts[1].strip()
-            # Read units or multipliers from C struct definition, e.g.:
-            #    { '2', 1e2 },  or   { 'J', "W.s" },
-            elif section != "none":
-                if "};" in line:
-                    section = "none"
-                else:
-                    u = re_units_mults_struct.search(line)
-                    if u is not None and section == "units":
-                        log_units_lookup[u.group(1)] = u.group(2)
-                    if u is not None and section == "mult":
-                        log_mult_lookup[u.group(1)] = u.group(2)
+            section = self._update_section(line, section)
+            self._process_line_by_section(line, section)
+
+    def _update_section(self, line, current_section):
+        if line.startswith("Format characters"):
+            return "fmt"
+        elif line.startswith("const struct UnitStructure"):
+            return "units"
+        elif line.startswith("const struct MultiplierStructure"):
+            return "mult"
+        return current_section
+
+    def _process_line_by_section(self, line, section):
+        if section == "fmt":
+            self._process_fmt_line(line)
+        elif section in ["units", "mult"]:
+            self._process_units_mult_line(line, section)
+
+    def _process_fmt_line(self, line):
+        if "*/" in line:
+            return
+        parts = line.split(":")
+        if len(parts) >= 2:
+            log_fmt_lookup[parts[0].strip()] = parts[1].strip()
+
+    def _process_units_mult_line(self, line, section):
+        if "};" in line:
+            return
+        u = re_units_mults_struct.search(line)
+        if u is not None:
+            if section == "units":
+                log_units_lookup[u.group(1)] = u.group(2)
+            elif section == "mult":
+                log_mult_lookup[u.group(1)] = u.group(2)
 
     def search_for_files(self, dirs_to_search):
         _next = []
@@ -316,18 +350,29 @@ class LoggerDocco(object):
         messagedef = re.sub(r'"\s+"', '', messagedef)
         messagedef = re.sub(r'//[^\n]*', '', messagedef)
         # Extract details from a structure definition
+        if self._parse_structure_definition(messagedef):
+            return
+        # Extract details from a WriteStreaming call
+        if self._parse_write_call(messagedef):
+            return
+        # Didn't parse
+        # print(f"Unable to parse: {messagedef}")
+
+    def _parse_structure_definition(self, messagedef):
         d = re_full_messagedef.search(messagedef)
         if d is not None:
             self.msg_fmts_list[d.group(1)] = d.group(2)
             self.msg_names_list[d.group(1)] = d.group(3)
             self.msg_units_list[d.group(1)] = d.group(4)
             self.msg_mults_list[d.group(1)] = d.group(5)
-            return
-        # Extract details from a WriteStreaming call
+            return True
+        return False
+
+    def _parse_write_call(self, messagedef):
         d = re_full_writecall.search(messagedef)
         if d is not None:
             if d.group(1) in self.msg_fmts_list:
-                return
+                return True
             if d.group(5) is None:
                 self.msg_names_list[d.group(1)] = d.group(2)
                 self.msg_fmts_list[d.group(1)] = d.group(3)
@@ -336,9 +381,8 @@ class LoggerDocco(object):
                 self.msg_fmts_list[d.group(1)] = d.group(6)
                 self.msg_units_list[d.group(1)] = d.group(3)
                 self.msg_mults_list[d.group(1)] = d.group(5)
-            return
-        # Didn't parse
-        # print(f"Unable to parse: {messagedef}")
+            return True
+        return False
 
     def search_messagedef_start(self, line, prevmessagedef=""):
         # Look for the start of a structure definition
@@ -379,85 +423,112 @@ class LoggerDocco(object):
         docco = None
         for line in lines:
             debug(f"{state}: {line}")
-            if messagedef:
-                messagedef = messagedef + line
-                if "}" in line or ";" in line:
-                    self.parse_messagedef(messagedef)
-                    messagedef = ""
+            messagedef = self._handle_messagedef_continuation(line, messagedef)
+            
             if state == state_outside:
-                # Check for start of a message definition
-                messagedef = self.search_messagedef_start(line, messagedef)
-
-                # Check for fmt/unit/mult #define
-                u = re_names_define.search(line)
-                if u is not None:
-                    self.msg_names_list[u.group(1)] = u.group(2)
-                u = re_fmt_define.search(line)
-                if u is not None:
-                    self.msg_fmts_list[u.group(1)] = u.group(2)
-                u = re_units_define.search(line)
-                if u is not None:
-                    self.msg_units_list[u.group(1)] = u.group(2)
-                u = re_mults_define.search(line)
-                if u is not None:
-                    self.msg_mults_list[u.group(1)] = u.group(2)
-
-                # Check for the @LoggerMessage tag indicating the start of the docco block
-                m = re_loggermessage.search(line)
-                if m is None:
-                    continue
-                name = m.group(1)
-                if "," in name:
-                    name = name.split(",")
-                state = state_inside
-                docco = LoggerDocco.Docco(name)
+                state, docco, messagedef = self._process_outside_state(line, messagedef)
             elif state == state_inside:
-                # If this line is not a comment, then this is the end of the docco block
-                if not re_commentline.match(line):
-                    state = state_outside
-                    if docco.vehicles is None or self.vehicle in docco.vehicles:
-                        self.finalise_docco(docco)
-                    messagedef = self.search_messagedef_start(line)
-                    continue
-                # Check for an multiple @LoggerMessage lines in this docco block
-                m = re_loggermessage.search(line)
-                if m is not None:
-                    name = m.group(1)
-                    if "," in name:
-                        name = name.split(",")
-                    docco.add_name(name)
-                    continue
-                # Find and extract data from the various docco fields
-                m = re_description.match(line)
-                if m is not None:
-                    docco.set_description(m.group(1))
-                    continue
-                m = re_url.match(line)
-                if m is not None:
-                    docco.set_url(m.group(1))
-                    continue
-                m = re_field.match(line)
-                if m is not None:
-                    docco.set_field_description(m.group(1), m.group(2))
-                    continue
-                m = re_fieldbits.match(line)
-                if m is not None:
-                    docco.set_field_bits(m.group(1), m.group(2))
-                    continue
-                m = re_fieldbitmaskenum.match(line)
-                if m is not None:
-                    docco.set_fieldbitmaskenum(m.group(1), m.group(2))
-                    continue
-                m = re_fieldvalueenum.match(line)
-                if m is not None:
-                    docco.set_fieldvalueenum(m.group(1), m.group(2))
-                    continue
-                m = re_vehicles.match(line)
-                if m is not None:
-                    docco.set_vehicles([x.strip() for x in m.group(1).split(',')])
-                    continue
-                print("Unknown field (%s)" % str(line))
-                sys.exit(1)
+                state, messagedef = self._process_inside_state(line, docco, messagedef)
+
+    def _handle_messagedef_continuation(self, line, messagedef):
+        if messagedef:
+            messagedef = messagedef + line
+            if "}" in line or ";" in line:
+                self.parse_messagedef(messagedef)
+                return ""
+        return messagedef
+
+    def _process_outside_state(self, line, messagedef):
+        # Check for start of a message definition
+        messagedef = self.search_messagedef_start(line, messagedef)
+
+        # Check for fmt/unit/mult #define
+        self._check_for_defines(line)
+
+        # Check for the @LoggerMessage tag indicating the start of the docco block
+        m = re_loggermessage.search(line)
+        if m is None:
+            return "outside", None, messagedef
+        
+        name = m.group(1)
+        if "," in name:
+            name = name.split(",")
+        docco = LoggerDocco.Docco(name)
+        return "inside", docco, messagedef
+
+    def _check_for_defines(self, line):
+        u = re_names_define.search(line)
+        if u is not None:
+            self.msg_names_list[u.group(1)] = u.group(2)
+        u = re_fmt_define.search(line)
+        if u is not None:
+            self.msg_fmts_list[u.group(1)] = u.group(2)
+        u = re_units_define.search(line)
+        if u is not None:
+            self.msg_units_list[u.group(1)] = u.group(2)
+        u = re_mults_define.search(line)
+        if u is not None:
+            self.msg_mults_list[u.group(1)] = u.group(2)
+
+    def _process_inside_state(self, line, docco, messagedef):
+        # If this line is not a comment, then this is the end of the docco block
+        if not re_commentline.match(line):
+            if docco.vehicles is None or self.vehicle in docco.vehicles:
+                self.finalise_docco(docco)
+            messagedef = self.search_messagedef_start(line)
+            return "outside", messagedef
+        
+        # Check for an multiple @LoggerMessage lines in this docco block
+        if self._handle_additional_loggermessage(line, docco):
+            return "inside", messagedef
+        
+        # Find and extract data from the various docco fields
+        if self._handle_docco_fields(line, docco):
+            return "inside", messagedef
+        
+        print("Unknown field (%s)" % str(line))
+        sys.exit(1)
+
+    def _handle_additional_loggermessage(self, line, docco):
+        m = re_loggermessage.search(line)
+        if m is not None:
+            name = m.group(1)
+            if "," in name:
+                name = name.split(",")
+            docco.add_name(name)
+            return True
+        return False
+
+    def _handle_docco_fields(self, line, docco):
+        m = re_description.match(line)
+        if m is not None:
+            docco.set_description(m.group(1))
+            return True
+        m = re_url.match(line)
+        if m is not None:
+            docco.set_url(m.group(1))
+            return True
+        m = re_field.match(line)
+        if m is not None:
+            docco.set_field_description(m.group(1), m.group(2))
+            return True
+        m = re_fieldbits.match(line)
+        if m is not None:
+            docco.set_field_bits(m.group(1), m.group(2))
+            return True
+        m = re_fieldbitmaskenum.match(line)
+        if m is not None:
+            docco.set_fieldbitmaskenum(m.group(1), m.group(2))
+            return True
+        m = re_fieldvalueenum.match(line)
+        if m is not None:
+            docco.set_fieldvalueenum(m.group(1), m.group(2))
+            return True
+        m = re_vehicles.match(line)
+        if m is not None:
+            docco.set_vehicles([x.strip() for x in m.group(1).split(',')])
+            return True
+        return False
 
     def parse_files(self):
         for _file in self.files:
@@ -465,6 +536,24 @@ class LoggerDocco(object):
 
     def emit_output(self):
         # expand things like PIDR,PIDQ,PIDA into multiple doccos
+        new_doccos = self._expand_doccos()
+        new_doccos = sorted(new_doccos, key=lambda x : x.name)
+
+        # Try to attach the formats/units/multipliers
+        self._attach_formats_and_units(new_doccos)
+
+        # every field must have a description.  Things like
+        # FieldBitmaskEnum can create the field object but not fill
+        # description in.
+        self._validate_field_descriptions(new_doccos)
+
+        enums_by_name = {}
+        for enum in self.enumerations:
+            enums_by_name[enum.name] = enum
+        for emitter in self.emitters:
+            emitter.emit(new_doccos, enums_by_name)
+
+    def _expand_doccos(self):
         new_doccos = []
         for docco in self.doccos:
             if isinstance(docco.name, list):
@@ -475,63 +564,62 @@ class LoggerDocco(object):
                     new_doccos.append(tmpdocco)
             else:
                 new_doccos.append(docco)
-        new_doccos = sorted(new_doccos, key=lambda x : x.name)
+        return new_doccos
 
-        # Try to attach the formats/units/multipliers
-        for docco in new_doccos:
-            # Check that the field names are correctly ordered
-            if docco.name in self.msg_names_list:
-                if "LABELS" in self.msg_names_list[docco.name]:
-                    if self.msg_names_list[docco.name] in self.msg_names_list:
-                        docco.set_field_names(self.msg_names_list[self.msg_names_list[docco.name]])
-                else:
-                    docco.set_field_names(self.msg_names_list[docco.name])
-            else:
-                print(f"No field names found for message {docco.name}")
-            # Apply the Formats to the docco
-            if docco.name in self.msg_fmts_list:
-                if "FMT" in self.msg_fmts_list[docco.name]:
-                    if self.msg_fmts_list[docco.name] in self.msg_fmts_list:
-                        docco.set_fmts(self.msg_fmts_list[self.msg_fmts_list[docco.name]])
-                else:
-                    docco.set_fmts(self.msg_fmts_list[docco.name])
-            else:
-                print(f"No formats found for message {docco.name}")
-            # Get the Units
-            units = None
-            if docco.name in self.msg_units_list:
-                if "UNITS" in self.msg_units_list[docco.name]:
-                    if self.msg_units_list[docco.name] in self.msg_units_list:
-                        units = self.msg_units_list[self.msg_units_list[docco.name]]
-                else:
-                    units = self.msg_units_list[docco.name]
-            # Get the Multipliers
-            mults = None
-            if docco.name in self.msg_mults_list:
-                if "MULTS" in self.msg_mults_list[docco.name]:
-                    if self.msg_mults_list[docco.name] in self.msg_mults_list:
-                        mults = self.msg_mults_list[self.msg_mults_list[docco.name]]
-                else:
-                    mults = self.msg_mults_list[docco.name]
-            # Apply the units/mults to the docco
-            if units is not None and mults is not None:
-                docco.set_units(units, mults)
-            elif units is not None or mults is not None:
-                print(f"Cannot find matching units/mults for message {docco.name}")
+    def _attach_formats_and_units(self, doccos):
+        for docco in doccos:
+            self._attach_field_names(docco)
+            self._attach_formats(docco)
+            self._attach_units_and_mults(docco)
 
-        # every field must have a description.  Things like
-        # FieldBitmaskEnum can create the field object but not fill
-        # description in.
-        for docco in new_doccos:
+    def _attach_field_names(self, docco):
+        if docco.name in self.msg_names_list:
+            field_names = self.msg_names_list[docco.name]
+            if "LABELS" in field_names and field_names in self.msg_names_list:
+                field_names = self.msg_names_list[field_names]
+            docco.set_field_names(field_names)
+        else:
+            print(f"No field names found for message {docco.name}")
+
+    def _attach_formats(self, docco):
+        if docco.name in self.msg_fmts_list:
+            fmts = self.msg_fmts_list[docco.name]
+            if "FMT" in fmts and fmts in self.msg_fmts_list:
+                fmts = self.msg_fmts_list[fmts]
+            docco.set_fmts(fmts)
+        else:
+            print(f"No formats found for message {docco.name}")
+
+    def _attach_units_and_mults(self, docco):
+        units = self._get_units_for_docco(docco)
+        mults = self._get_mults_for_docco(docco)
+        
+        if units is not None and mults is not None:
+            docco.set_units(units, mults)
+        elif units is not None or mults is not None:
+            print(f"Cannot find matching units/mults for message {docco.name}")
+
+    def _get_units_for_docco(self, docco):
+        if docco.name not in self.msg_units_list:
+            return None
+        units = self.msg_units_list[docco.name]
+        if "UNITS" in units and units in self.msg_units_list:
+            return self.msg_units_list[units]
+        return units
+
+    def _get_mults_for_docco(self, docco):
+        if docco.name not in self.msg_mults_list:
+            return None
+        mults = self.msg_mults_list[docco.name]
+        if "MULTS" in mults and mults in self.msg_mults_list:
+            return self.msg_mults_list[mults]
+        return mults
+
+    def _validate_field_descriptions(self, doccos):
+        for docco in doccos:
             for field in docco.fields:
                 if docco.get_field_description(field) is None:
                     raise ValueError(f"{docco.name}.{field} missing description")
-
-        enums_by_name = {}
-        for enum in self.enumerations:
-            enums_by_name[enum.name] = enum
-        for emitter in self.emitters:
-            emitter.emit(new_doccos, enums_by_name)
 
     def run(self):
         self.populate_lookups()

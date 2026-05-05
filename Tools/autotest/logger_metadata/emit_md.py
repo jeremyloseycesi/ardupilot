@@ -64,6 +64,25 @@ DO NOT EDIT
         self.fh = open("LogMessages.md", mode='w')
         print(self.preface(), file=self.fh)
 
+    def _get_field_type_units(self, field_data):
+        """Extract type/units information from field data."""
+        if "units" in field_data and field_data["units"] != "":
+            return field_data["units"]
+        elif "fmt" in field_data and "char" in field_data["fmt"]:
+            return field_data["fmt"]
+        elif "bitmaskenum" in field_data:
+            return "bitmask"
+        elif "valueenum" in field_data:
+            return "enum"
+        else:
+            return ""
+
+    def _emit_field_row(self, field_name, field_data):
+        """Emit a single field row in the markdown table."""
+        fdesc = field_data.get("description", "")
+        ftypeunits = self._get_field_type_units(field_data)
+        print(f'|{field_name}|{ftypeunits}|{fdesc}|', file=self.fh)
+
     def emit(self, doccos, enumerations=None):
         self.start()
         for docco in doccos:
@@ -76,21 +95,7 @@ DO NOT EDIT
             print(desc, file=self.fh)
             print("\n|FieldName|Units/Type|Description|\n|---|---|---|", file=self.fh)
             for f in docco.fields_order:
-                if "description" in docco.fields[f]:
-                    fdesc = docco.fields[f]["description"]
-                else:
-                    fdesc = ""
-                if "units" in docco.fields[f] and docco.fields[f]["units"] != "":
-                    ftypeunits = docco.fields[f]["units"]
-                elif "fmt" in docco.fields[f] and "char" in docco.fields[f]["fmt"]:
-                    ftypeunits = docco.fields[f]["fmt"]
-                elif "bitmaskenum" in docco.fields[f]:
-                    ftypeunits = "bitmask"
-                elif "valueenum" in docco.fields[f]:
-                    ftypeunits = "enum"
-                else:
-                    ftypeunits = ""
-                print(f'|{f}|{ftypeunits}|{fdesc}|', file=self.fh)
+                self._emit_field_row(f, docco.fields[f])
             print("", file=self.fh)
         self.stop()
 

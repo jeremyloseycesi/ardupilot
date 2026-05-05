@@ -116,6 +116,27 @@ class MicroRosAgentLaunch:
     """Launch functions for the micro ROS agent node."""
 
     @staticmethod
+    def _add_ipvx_args(args: List[str], context: LaunchContext) -> None:
+        """Add IPvX specific arguments."""
+        port = LaunchConfiguration("port").perform(context)
+        args.append("--port")
+        args.append(port)
+        print(f"port:             {port}")
+
+    @staticmethod
+    def _add_serial_args(args: List[str], context: LaunchContext) -> None:
+        """Add serial specific arguments."""
+        baudrate = LaunchConfiguration("baudrate").perform(context)
+        args.append("--baudrate")
+        args.append(baudrate)
+        print(f"baudrate:         {baudrate}")
+
+        device = LaunchConfiguration("device").perform(context)
+        args.append("--dev")
+        args.append(device)
+        print(f"device:           {device}")
+
+    @staticmethod
     def generate_action(context: LaunchContext, *args, **kwargs) -> ExecuteProcess:
         """Launch the micro_ros_agent node."""
         # ROS arguments.
@@ -127,13 +148,6 @@ class MicroRosAgentLaunch:
         verbose = LaunchConfiguration("verbose").perform(context)
         discovery = LaunchConfiguration("discovery").perform(context)
 
-        # IPvX arguments.
-        port = LaunchConfiguration("port").perform(context)
-
-        # Serial arguments.
-        device = LaunchConfiguration("device").perform(context)
-        baudrate = LaunchConfiguration("baudrate").perform(context)
-
         # Display launch arguments.
         print(f"namespace:        {micro_ros_agent_ns}")
         print(f"transport:        {transport}")
@@ -142,7 +156,7 @@ class MicroRosAgentLaunch:
         print(f"discovery:        {discovery}")
 
         # Required arguments
-        args = [
+        args_list = [
             transport,
             "--middleware",
             middleware,
@@ -151,31 +165,15 @@ class MicroRosAgentLaunch:
         ]
 
         if transport in ["udp4", "udp6", "tcp4", "tcp6"]:
-            # IPvX arguments
-            port = LaunchConfiguration("port").perform(context)
-            args.append("--port")
-            args.append(port)
-            print(f"port:             {port}")
+            MicroRosAgentLaunch._add_ipvx_args(args_list, context)
         elif transport in ["serial", "multiserial", "pseudoterminal"]:
-            # Serial arguments
-            baudrate = LaunchConfiguration("baudrate").perform(context)
-            args.append("--baudrate")
-            args.append(baudrate)
-            print(f"baudrate:         {baudrate}")
-
-            device = LaunchConfiguration("device").perform(context)
-            args.append("--dev")
-            args.append(device)
-            print(f"device:           {device}")
-        else:
-            # transport must be canfd
-            pass
+            MicroRosAgentLaunch._add_serial_args(args_list, context)
 
         # Optional arguments.
         refs = LaunchConfiguration("refs").perform(context)
         if refs:
-            args.append("--refs")
-            args.append(refs)
+            args_list.append("--refs")
+            args_list.append(refs)
             print(f"refs:             {refs}")
 
         # Create action.
@@ -185,7 +183,7 @@ class MicroRosAgentLaunch:
             name="micro_ros_agent",
             namespace=f"{micro_ros_agent_ns}",
             output="both",
-            arguments=args,
+            arguments=args_list,
         )
         return node
 

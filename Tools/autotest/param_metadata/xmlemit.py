@@ -80,65 +80,90 @@ class XmlEmit(Emit):
             return description
         return sorted(keys, key=sort_key)
 
+    def _create_param_element(self, xml_parameters, param):
+        '''Create and return the XML parameter element with basic attributes'''
+        if hasattr(param, 'DisplayName'):
+            xml_param = etree.SubElement(xml_parameters, 'param', humanName=param.DisplayName, name=param.name)
+        else:
+            xml_param = etree.SubElement(xml_parameters, 'param', name=param.name)
+        return xml_param
+
+    def _add_param_metadata(self, xml_param, param):
+        '''Add metadata attributes to the parameter element'''
+        if hasattr(param, 'Description'):
+            xml_param.set('documentation', param.Description)
+        if hasattr(param, 'User'):
+            xml_param.set('user', param.User)
+        if hasattr(param, 'Calibration'):
+            xml_param.set('calibration', param.Calibration)
+
+    def _handle_bitmask_field(self, param, xml_param):
+        '''Handle Bitmask field processing'''
+        self.add_xml_subtree_for_param_field(
+            param,
+            xml_param,
+            field='Bitmask',
+            new_element_name='bitmask',
+            item_name='bit',
+        )
+
+    def _handle_values_field(self, param, xml_param):
+        '''Handle Values field processing'''
+        if Emit.prog_values_field.match(param.__dict__['Values']):
+            self.add_xml_subtree_for_param_field(
+                param,
+                xml_param,
+                field='Values',
+                new_element_name='values',
+                item_name='value',
+            )
+
+    def _handle_units_field(self, param, xml_param):
+        '''Handle Units field processing'''
+        abreviated_units = param.__dict__['Units']
+        if abreviated_units != '':
+            units = known_units[abreviated_units]
+            xml_field1 = etree.SubElement(xml_param, 'field', name='Units')
+            xml_field1.text = abreviated_units
+            xml_field2 = etree.SubElement(xml_param, 'field', name='UnitText')
+            xml_field2.text = units
+
+    def _handle_generic_field(self, param, xml_param, field):
+        '''Handle generic field processing'''
+        xml_field = etree.SubElement(xml_param, 'field', name=field)
+        xml_field.text = param.__dict__[field]
+
+    def _process_param_fields(self, param, xml_param):
+        '''Process all fields for a parameter'''
+        skip_fields = ['name', 'DisplayName', 'Description', 'User', 'SortValues']
+        
+        for field in param.__dict__.keys():
+            if not self.should_emit_field(param, field):
+                continue
+            
+            if field in skip_fields or field not in known_param_fields:
+                continue
+            
+            if field == 'Bitmask':
+                self._handle_bitmask_field(param, xml_param)
+            
+            if field == 'Values':
+                self._handle_values_field(param, xml_param)
+            elif field == 'Units':
+                self._handle_units_field(param, xml_param)
+            else:
+                self._handle_generic_field(param, xml_param, field)
+
     def emit(self, g):
-        xml_parameters = etree.SubElement(self.current_element, 'parameters', name=g.reference)  # i.e. ArduPlane
+        xml_parameters = etree.SubElement(self.current_element, 'parameters', name=g.reference)
 
         for param in g.params:
             if not self.should_emit_param(param):
                 continue
-            # Begin our parameter node
-            if hasattr(param, 'DisplayName'):
-                xml_param = etree.SubElement(xml_parameters, 'param', humanName=param.DisplayName, name=param.name)  # i.e. ArduPlane (ArduPlane:FOOPARM)
-            else:
-                xml_param = etree.SubElement(xml_parameters, 'param', name=param.name)
-
-            if hasattr(param, 'Description'):
-                xml_param.set('documentation', param.Description)  # i.e. parameter docs
-            if hasattr(param, 'User'):
-                xml_param.set('user', param.User)  # i.e. Standard or Advanced
-
-            if hasattr(param, 'Calibration'):
-                xml_param.set('calibration', param.Calibration)
-
-            # Add values as children of this node
-            for field in param.__dict__.keys():
-                if not self.should_emit_field(param, field):
-                    continue
-                if field not in ['name', 'DisplayName', 'Description', 'User', 'SortValues'] and field in known_param_fields:
-                    # we emit Bitmask as both a sub-element (so that
-                    # consumers don't need to parse the Bitmask list),
-                    # but also as a text so we don't break existing
-                    # implementations.  Contrast with "values", which
-                    # is only emitted as a sub-element.
-                    if field == 'Bitmask':
-                        self.add_xml_subtree_for_param_field(
-                            param,
-                            xml_param,
-                            field='Bitmask',
-                            new_element_name='bitmask',
-                            item_name='bit',
-                        )
-
-                    if field == 'Values' and Emit.prog_values_field.match(param.__dict__[field]):
-                        self.add_xml_subtree_for_param_field(
-                            param,
-                            xml_param,
-                            field='Values',
-                            new_element_name='values',
-                            item_name='value',
-                        )
-
-                    elif field == 'Units':
-                        abreviated_units = param.__dict__[field]
-                        if abreviated_units != '':
-                            units = known_units[abreviated_units]   # use the known_units dictionary to convert the abbreviated unit into a full textual one
-                            xml_field1 = etree.SubElement(xml_param, 'field', name=field)  # i.e. A/s
-                            xml_field1.text = abreviated_units
-                            xml_field2 = etree.SubElement(xml_param, 'field', name='UnitText')  # i.e. ampere per second
-                            xml_field2.text = units
-                    else:
-                        xml_field = etree.SubElement(xml_param, 'field', name=field)
-                        xml_field.text = param.__dict__[field]
+            
+            xml_param = self._create_param_element(xml_parameters, param)
+            self._add_param_metadata(xml_param, param)
+            self._process_param_fields(param, xml_param)
 
             if xml_param.text is None and not len(xml_param):
-                xml_param.text = '\n'  # add </param> on next line in case of empty element.
+                xml_param.text = '\n'

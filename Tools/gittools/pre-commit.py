@@ -49,14 +49,38 @@ class AP_PreCommit(object):
             ret.append(re.split(r"\s+", line))
         return ret
 
-    def run(self):
-        # generate a list of files which have changes not marked for commit
+    def get_dirty_files(self):
+        '''Get set of files with unstaged changes'''
         output = subprocess.check_output([
             "git", "diff", "--name-status"])
         dirty_list = self.split_git_diff_output(output)
         dirty = set()
         for (status, dirty_filepath) in dirty_list:
             dirty.add(dirty_filepath)
+        return dirty
+
+    def parse_output_tuple(self, output_tuple):
+        '''Parse a git diff output tuple and return (status, filepath)'''
+        if len(output_tuple) > 2:
+            if output_tuple[0].startswith('R'):
+                # rename, check destination
+                return (output_tuple[0], output_tuple[2])
+            else:
+                raise ValueError(f"Unknown status {output_tuple[0]}")
+        else:
+            return output_tuple
+
+    def should_check_file(self, filepath, status):
+        '''Determine if a file should be checked with flake8'''
+        if status == 'D':
+            # don't check deleted files
+            return False
+        (base, extension) = os.path.splitext(filepath)
+        return extension == ".py" and self.has_flake8_tag(filepath)
+
+    def run(self):
+        # generate a list of files which have changes not marked for commit
+        dirty = self.get_dirty_files()
 
         # check files marked for commit:
         output = subprocess.check_output([
@@ -64,21 +88,10 @@ class AP_PreCommit(object):
         output_tuples = self.split_git_diff_output(output)
         files_to_check_flake8 = []
         for output_tuple in output_tuples:
-            if len(output_tuple) > 2:
-                if output_tuple[0].startswith('R'):
-                    # rename, check destination
-                    (status, filepath) = (output_tuple[0], output_tuple[2])
-                else:
-                    raise ValueError(f"Unknown status {output_tuple[0]}")
-            else:
-                (status, filepath) = output_tuple
+            (status, filepath) = self.parse_output_tuple(output_tuple)
             if filepath in dirty:
                 self.progress("WARNING: (%s) has unstaged changes" % filepath)
-            if status == 'D':
-                # don't check deleted files
-                continue
-            (base, extension) = os.path.splitext(filepath)
-            if extension == ".py" and self.has_flake8_tag(filepath):
+            if self.should_check_file(filepath, status):
                 files_to_check_flake8.append(filepath)
         if not self.files_are_flake8_clean(files_to_check_flake8):
             return 1

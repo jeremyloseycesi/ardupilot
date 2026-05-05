@@ -22,6 +22,10 @@ import sitl_hwdef  # noqa: E402
 @feature('sitl_ap_program')
 @after_method('process_source')
 def sitl_firmware(self):
+    # This function is intentionally empty as it serves as a feature marker
+    # for the waf build system. The 'sitl_ap_program' feature is used to
+    # identify SITL firmware targets during the build process, but no
+    # additional processing is required at this stage.
     pass
 
 
@@ -78,4 +82,8 @@ def generate_hwdef_h(env):
 
 def pre_build(bld):
     '''pre-build hook to change dynamic sources'''
+    # This function is intentionally empty as it serves as a hook for the
+    # waf build system. It's called before the build starts and can be used
+    # to modify dynamic sources if needed in the future. Currently, no
+    # pre-build modifications are required for SITL builds.
     pass

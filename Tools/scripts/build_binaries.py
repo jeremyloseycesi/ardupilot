@@ -372,6 +372,192 @@ is bob we will attempt to checkout bob-AVR'''
             with open(filepath, "a"):
                 pass
 
+    def should_build_frame(self, board, frame):
+        '''check if frame should be built for this board'''
+        if frame is not None:
+            self.progress("Considering frame %s for board %s" % (frame, board))
+        return not self.skip_frame(board, frame)
+
+    def get_frame_suffix(self, frame):
+        '''get the suffix for a frame build'''
+        if frame is None:
+            return ""
+        return "-%s" % frame
+
+    def prepare_build_directory(self, vehicle_binaries_subdir, board, framesuffix, tag):
+        '''prepare and return build directory path'''
+        ddir = os.path.join(self.binaries,
+                            vehicle_binaries_subdir,
+                            self.hdate_ym,
+                            self.hdate_ymdhm,
+                            "".join([board, framesuffix]))
+        return ddir
+
+    def configure_waf_for_board(self, board, vehicle, tag):
+        '''configure waf for a specific board'''
+        if os.path.exists(self.buildroot):
+            shutil.rmtree(self.buildroot)
+        self.remove_tmpdir()
+
+        self.progress("Configuring for %s in %s" % (board, self.buildroot))
+        waf_opts = ["configure",
+                    "--board", board,
+                    "--out", self.buildroot,
+                    "clean"]
+        gccstring = get_required_compiler(vehicle, tag, board)
+        if gccstring is not None and gccstring.find("g++-6.3") == -1:
+            # versions using the old compiler don't have the --assert-cc-version option
+            waf_opts += ["--assert-cc-version", gccstring]
+
+        waf_opts.extend(self.board_options(board))
+        self.run_waf(waf_opts, compiler=gccstring)
+        return gccstring
+
+    def build_waf_target(self, binaryname, framesuffix, gccstring):
+        '''build a specific waf target'''
+        target = os.path.join("bin", "".join([binaryname, framesuffix]))
+        self.run_waf(["build", "--targets", target], compiler=gccstring)
+
+    def get_files_to_copy(self, bare_path, vehicle, board):
+        '''determine which files should be copied from build'''
+        files_to_copy = []
+        extensions = [".apj", ".abin", "_with_bl.hex", ".hex"]
+        if vehicle == 'AP_Periph' or board == "Here4FC":
+            # need bin file for uavcan-gui-tool and MissionPlanner
+            extensions.append('.bin')
+        for extension in extensions:
+            filepath = "".join([bare_path, extension])
+            if os.path.exists(filepath):
+                files_to_copy.append((filepath, os.path.basename(filepath)))
+        if not os.path.exists(bare_path):
+            raise Exception("No elf file?!")
+
+        # only rename the elf if we have have other files to
+        # copy.  So linux gets "arducopter" and stm32 gets
+        # "arducopter.elf"
+        target_elf_filename = os.path.basename(bare_path)
+        if len(files_to_copy) > 0:
+            target_elf_filename += ".elf"
+        files_to_copy.append((bare_path, target_elf_filename))
+        return files_to_copy
+
+    def extract_features(self, bare_path):
+        '''extract features from binary'''
+        features_text = None
+        ef_path = os.path.join(topdir(), "Tools", "scripts", "extract_features.py")
+        if os.path.exists(ef_path):
+            try:
+                features_text = self.run_program("EF", [ef_path, bare_path], show_output=False)
+            except Exception as e:  # noqa: BLE001
+                self.print_exception_caught(e)
+                self.progress("Failed to extract features")
+        else:
+            self.progress("Not extracting features as (%s) does not exist" % (ef_path,))
+        return features_text
+
+    def copy_build_artifacts(self, files_to_copy, ddir, tdir, tag, vehicle, features_text):
+        '''copy build artifacts to destination directories'''
+        for (path, target_filename) in files_to_copy:
+            try:
+                '''copy path into various places, adding metadata'''
+                if tag == "latest":
+                    # we keep a permanent archive of all
+                    # "latest" builds, their path including a
+                    # build timestamp:
+                    if not os.path.exists(ddir):
+                        self.mkpath(ddir)
+                    self.addfwversion(ddir, vehicle)
+                    features_filepath = os.path.join(ddir, "features.txt",)
+                    if features_text is not None:
+                        self.progress("Writing (%s)" % features_filepath)
+                        self.write_string_to_filepath(features_text, features_filepath)
+                    self.progress("Copying %s to %s" % (path, ddir,))
+                    shutil.copy(path, os.path.join(ddir, target_filename))
+                # the most recent build of every tag is kept around:
+                self.progress("Copying %s to %s" % (path, tdir))
+                if not os.path.exists(tdir):
+                    self.mkpath(tdir)
+                # must addfwversion even if path already
+                # exists as we reuse the "beta" directories
+                self.addfwversion(tdir, vehicle)
+                features_filepath = os.path.join(tdir, "features.txt")
+                if features_text is not None:
+                    self.progress("Writing (%s)" % features_filepath)
+                    self.write_string_to_filepath(features_text, features_filepath)
+                shutil.copy(path, os.path.join(tdir, target_filename))
+            except Exception as e:  # noqa: BLE001
+                self.print_exception_caught(e)
+                self.progress("Failed to copy %s to %s: %s" % (path, tdir, str(e)))
+
+    def build_board_frame(self, vehicle, tag, board, frame, vehicle_binaries_subdir, binaryname):
+        '''build a specific board/frame combination'''
+        framesuffix = self.get_frame_suffix(frame)
+        
+        if not self.checkout(vehicle, tag, board, frame, submodule_update=False):
+            msg = ("Failed checkout of %s %s %s %s" % (vehicle, board, tag, frame,))
+            self.progress(msg)
+            self.error_strings.append(msg)
+            return
+
+        self.progress("Building %s %s %s binaries %s" % (vehicle, tag, board, frame))
+        ddir = self.prepare_build_directory(vehicle_binaries_subdir, board, framesuffix, tag)
+        
+        if self.skip_build(tag, ddir):
+            return
+        if not self.should_build_frame(board, frame):
+            return
+
+        # we do the submodule update after the skip_board_waf check to avoid doing it on
+        # builds we will not be running
+        self.run_git_update_submodules()
+
+        if self.skip_board_waf(board):
+            return
+
+        githash = self.run_git(["rev-parse", "HEAD"]).rstrip()
+        t0 = time.time()
+
+        try:
+            gccstring = self.configure_waf_for_board(board, vehicle, tag)
+        except subprocess.CalledProcessError:
+            self.progress("waf configure failed")
+            return
+
+        time_taken_to_configure = time.time() - t0
+
+        try:
+            self.build_waf_target(binaryname, framesuffix, gccstring)
+        except subprocess.CalledProcessError:
+            msg = ("Failed build of %s %s%s %s" % (vehicle, board, framesuffix, tag))
+            self.progress(msg)
+            self.error_strings.append(msg)
+            # record some history about this build
+            t1 = time.time()
+            time_taken_to_build = t1-t0
+            self.history.record_build(githash, tag, vehicle, board, frame, None, t0, time_taken_to_build)
+            return
+
+        time_taken_to_build = (time.time()-t0) - time_taken_to_configure
+        time_taken = time.time()-t0
+        self.progress("Making %s %s %s %s took %u seconds (configure=%u build=%u)" %
+                      (vehicle, tag, board, frame, time_taken, time_taken_to_configure, time_taken_to_build))
+
+        bare_path = os.path.join(self.buildroot, board, "bin", "".join([binaryname, framesuffix]))
+        files_to_copy = self.get_files_to_copy(bare_path, vehicle, board)
+        features_text = self.extract_features(bare_path)
+
+        bname = os.path.basename(ddir)
+        tdir = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.dirname(ddir))), tag, bname)
+        
+        self.copy_build_artifacts(files_to_copy, ddir, tdir, tag, vehicle, features_text)
+        
+        # why is touching this important? -pb20170816
+        self.touch_filepath(os.path.join(self.binaries, vehicle_binaries_subdir, tag))
+
+        # record some history about this build
+        self.history.record_build(githash, tag, vehicle, board, frame, bare_path, t0, time_taken_to_build)
+
     def build_vehicle(self, tag, vehicle, boards, vehicle_binaries_subdir,
                       binaryname, frames: list | None = None):
         '''build vehicle binaries'''
@@ -388,166 +574,7 @@ is bob we will attempt to checkout bob-AVR'''
             self.progress("[%u/%u] Building board: %s at %s" %
                           (count, board_count, board, str(now)))
             for frame in frames:
-                if frame is not None:
-                    self.progress("Considering frame %s for board %s" %
-                                  (frame, board))
-                if frame is None:
-                    framesuffix = ""
-                else:
-                    framesuffix = "-%s" % frame
-                if not self.checkout(vehicle, tag, board, frame, submodule_update=False):
-                    msg = ("Failed checkout of %s %s %s %s" %
-                           (vehicle, board, tag, frame,))
-                    self.progress(msg)
-                    self.error_strings.append(msg)
-                    continue
-
-                self.progress("Building %s %s %s binaries %s" %
-                              (vehicle, tag, board, frame))
-                ddir = os.path.join(self.binaries,
-                                    vehicle_binaries_subdir,
-                                    self.hdate_ym,
-                                    self.hdate_ymdhm,
-                                    "".join([board, framesuffix]))
-                if self.skip_build(tag, ddir):
-                    continue
-                if self.skip_frame(board, frame):
-                    continue
-
-                # we do the submodule update after the skip_board_waf check to avoid doing it on
-                # builds we will not be running
-                self.run_git_update_submodules()
-
-                if self.skip_board_waf(board):
-                    continue
-
-                if os.path.exists(self.buildroot):
-                    shutil.rmtree(self.buildroot)
-
-                self.remove_tmpdir()
-
-                githash = self.run_git(["rev-parse", "HEAD"]).rstrip()
-
-                t0 = time.time()
-
-                self.progress("Configuring for %s in %s" %
-                              (board, self.buildroot))
-                try:
-                    waf_opts = ["configure",
-                                "--board", board,
-                                "--out", self.buildroot,
-                                "clean"]
-                    gccstring = get_required_compiler(vehicle, tag, board)
-                    if gccstring is not None and gccstring.find("g++-6.3") == -1:
-                        # versions using the old compiler don't have the --assert-cc-version option
-                        waf_opts += ["--assert-cc-version", gccstring]
-
-                    waf_opts.extend(self.board_options(board))
-                    self.run_waf(waf_opts, compiler=gccstring)
-                except subprocess.CalledProcessError:
-                    self.progress("waf configure failed")
-                    continue
-
-                time_taken_to_configure = time.time() - t0
-
-                try:
-                    target = os.path.join("bin",
-                                          "".join([binaryname, framesuffix]))
-                    self.run_waf(["build", "--targets", target], compiler=gccstring)
-                except subprocess.CalledProcessError:
-                    msg = ("Failed build of %s %s%s %s" %
-                           (vehicle, board, framesuffix, tag))
-                    self.progress(msg)
-                    self.error_strings.append(msg)
-                    # record some history about this build
-                    t1 = time.time()
-                    time_taken_to_build = t1-t0
-                    self.history.record_build(githash, tag, vehicle, board, frame, None, t0, time_taken_to_build)
-                    continue
-
-                time_taken_to_build = (time.time()-t0) - time_taken_to_configure
-
-                time_taken = time.time()-t0
-                self.progress("Making %s %s %s %s took %u seconds (configure=%u build=%u)" %
-                              (vehicle, tag, board, frame, time_taken, time_taken_to_configure, time_taken_to_build))
-
-                bare_path = os.path.join(self.buildroot,
-                                         board,
-                                         "bin",
-                                         "".join([binaryname, framesuffix]))
-                files_to_copy = []
-                extensions = [".apj", ".abin", "_with_bl.hex", ".hex"]
-                if vehicle == 'AP_Periph' or board == "Here4FC":
-                    # need bin file for uavcan-gui-tool and MissionPlanner
-                    extensions.append('.bin')
-                for extension in extensions:
-                    filepath = "".join([bare_path, extension])
-                    if os.path.exists(filepath):
-                        files_to_copy.append((filepath, os.path.basename(filepath)))
-                if not os.path.exists(bare_path):
-                    raise Exception("No elf file?!")
-
-                # attempt to run an extract_features.py to create features.txt:
-                features_text = None
-                ef_path = os.path.join(topdir(), "Tools", "scripts", "extract_features.py")
-                if os.path.exists(ef_path):
-                    try:
-                        features_text = self.run_program("EF", [ef_path, bare_path], show_output=False)
-                    except Exception as e:  # noqa: BLE001
-                        self.print_exception_caught(e)
-                        self.progress("Failed to extract features")
-                        pass
-                else:
-                    self.progress("Not extracting features as (%s) does not exist" % (ef_path,))
-
-                # only rename the elf if we have have other files to
-                # copy.  So linux gets "arducopter" and stm32 gets
-                # "arducopter.elf"
-                target_elf_filename = os.path.basename(bare_path)
-                if len(files_to_copy) > 0:
-                    target_elf_filename += ".elf"
-                files_to_copy.append((bare_path, target_elf_filename))
-
-                for (path, target_filename) in files_to_copy:
-                    try:
-                        '''copy path into various places, adding metadata'''
-                        bname = os.path.basename(ddir)
-                        tdir = os.path.join(os.path.dirname(os.path.dirname(
-                            os.path.dirname(ddir))), tag, bname)
-                        if tag == "latest":
-                            # we keep a permanent archive of all
-                            # "latest" builds, their path including a
-                            # build timestamp:
-                            if not os.path.exists(ddir):
-                                self.mkpath(ddir)
-                            self.addfwversion(ddir, vehicle)
-                            features_filepath = os.path.join(ddir, "features.txt",)
-                            if features_text is not None:
-                                self.progress("Writing (%s)" % features_filepath)
-                                self.write_string_to_filepath(features_text, features_filepath)
-                            self.progress("Copying %s to %s" % (path, ddir,))
-                            shutil.copy(path, os.path.join(ddir, target_filename))
-                        # the most recent build of every tag is kept around:
-                        self.progress("Copying %s to %s" % (path, tdir))
-                        if not os.path.exists(tdir):
-                            self.mkpath(tdir)
-                        # must addfwversion even if path already
-                        # exists as we reuse the "beta" directories
-                        self.addfwversion(tdir, vehicle)
-                        features_filepath = os.path.join(tdir, "features.txt")
-                        if features_text is not None:
-                            self.progress("Writing (%s)" % features_filepath)
-                            self.write_string_to_filepath(features_text, features_filepath)
-                        shutil.copy(path, os.path.join(tdir, target_filename))
-                    except Exception as e:  # noqa: BLE001
-                        self.print_exception_caught(e)
-                        self.progress("Failed to copy %s to %s: %s" % (path, tdir, str(e)))
-                # why is touching this important? -pb20170816
-                self.touch_filepath(os.path.join(self.binaries,
-                                                 vehicle_binaries_subdir, tag))
-
-                # record some history about this build
-                self.history.record_build(githash, tag, vehicle, board, frame, bare_path, t0, time_taken_to_build)
+                self.build_board_frame(vehicle, tag, board, frame, vehicle_binaries_subdir, binaryname)
 
         self.checkout(vehicle, "latest")
 
@@ -678,79 +705,3 @@ is bob we will attempt to checkout bob-AVR'''
 
         binaries_history_filepath = os.path.join(
             self.buildlogs_dirpath(), "build_binaries_history.sqlite")
-        self.history = build_binaries_history.BuildBinariesHistory(binaries_history_filepath)
-
-        prefix_bin_dirpath = os.path.join(os.environ.get('HOME'),
-                                          "prefix", "bin")
-        origin_env_path = os.environ.get("PATH")
-        os.environ["PATH"] = ':'.join([prefix_bin_dirpath, origin_env_path,
-                                       "/bin", "/usr/bin"])
-        if 'BUILD_BINARIES_PATH' in os.environ:
-            self.tmpdir = os.environ['BUILD_BINARIES_PATH']
-        else:
-            self.tmpdir = os.path.join(os.getcwd(), 'build.tmp.binaries')
-        os.environ["TMPDIR"] = self.tmpdir
-
-        print(self.tmpdir)
-        self.remove_tmpdir()
-
-        self.progress("Building in %s" % self.tmpdir)
-
-        now = datetime.datetime.now()
-        self.progress(now)
-
-        if not self.dirty:
-            self.run_git(["checkout", "-f", "master"])
-        githash = self.run_git(["rev-parse", "HEAD"])
-        githash = githash.rstrip()
-        self.progress("git hash: %s" % str(githash))
-
-        self.hdate_ym = now.strftime("%Y-%m")
-        self.hdate_ymdhm = now.strftime("%Y-%m-%d-%H:%m")
-
-        self.mkpath(os.path.join("binaries", self.hdate_ym,
-                                 self.hdate_ymdhm))
-        self.binaries = os.path.join(self.buildlogs_dirpath(), "binaries")
-        self.basedir = os.getcwd()
-        self.error_strings = []
-
-        if not self.dirty:
-            self.run_git_update_submodules()
-        self.buildroot = os.path.join(os.environ.get("TMPDIR"),
-                                      "binaries.build")
-
-        for tag in self.tags:
-            t0 = time.time()
-            self.build_arducopter(tag)
-            self.build_arduplane(tag)
-            self.build_rover(tag)
-            self.build_antennatracker(tag)
-            self.build_ardusub(tag)
-            self.build_AP_Periph(tag)
-            self.build_blimp(tag)
-            self.history.record_run(githash, tag, t0, time.time()-t0)
-
-        if os.path.exists(self.tmpdir):
-            shutil.rmtree(self.tmpdir)
-
-        self.generate_manifest()
-
-        for error_string in self.error_strings:
-            self.progress("%s" % error_string)
-        sys.exit(len(self.error_strings))
-
-
-if __name__ == '__main__':
-    parser = optparse.OptionParser("build_binaries.py")
-
-    parser.add_option("", "--tags", action="append", type="string",
-                      default=[], help="tags to build")
-    cmd_opts, cmd_args = parser.parse_args()
-
-    tags = cmd_opts.tags
-    if len(tags) == 0:
-        # FIXME: wedge this defaulting into parser somehow
-        tags = ["stable", "beta", "latest"]
-
-    bb = build_binaries(tags)
-    bb.run()

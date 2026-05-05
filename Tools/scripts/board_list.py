@@ -78,18 +78,84 @@ class BoardList(object):
         for hwdef_dir in self.hwdef_dir:
             self.add_hwdefs_from_hwdef_dir(hwdef_dir)
 
+    def _should_skip_directory(self, adir, hwdef_dir):
+        """Check if directory should be skipped"""
+        if adir is None:
+            return True
+        if not os.path.isdir(os.path.join(hwdef_dir, adir)):
+            return True
+        if adir in ["scripts", "common", "STM32CubeConf"]:
+            return True
+        return False
+
+    def _parse_hwdef_line(self, line, board):
+        """Parse a single hwdef line and update board properties"""
+        if re.match(r"^\s*env AP_PERIPH 1", line):
+            board.is_ap_periph = 1
+            return True
+        if re.match(r"^\s*env AP_PERIPH_HEAVY 1", line):
+            board.is_ap_periph = 1
+            return True
+
+        # a hwdef can specify which vehicles this target is valid for:
+        match = re.match(r"AUTOBUILD_TARGETS\s*(.*)", line)
+        if match is not None:
+            mname = match.group(1)
+            if mname.lower() == 'none':
+                board.autobuild_targets = []
+            else:
+                board.autobuild_targets = [
+                    x.rstrip().lstrip().lower() for x in mname.split(",")
+                ]
+            return True
+
+        m = re.match(r"\s*env\s*TOOLCHAIN\s*([-\w]+)\s*", line)
+        if m is not None:
+            board.toolchain = m.group(1)
+            if board.toolchain == 'native':
+                board.toolchain = None
+            return True
+        
+        return False
+
+    def _set_default_toolchain(self, board, hwdef_dir):
+        """Set default toolchain based on hwdef_dir"""
+        if "Linux" in hwdef_dir:
+            board.toolchain = 'arm-linux-gnueabihf'
+        elif "ChibiOS" in hwdef_dir:
+            board.toolchain = 'arm-none-eabi'
+        elif "ESP32" in hwdef_dir:
+            board.toolchain = 'xtensa-esp32-elf'
+        elif "QURT" in hwdef_dir:
+            board.toolchain = "aarch64-linux-gnu"
+        elif "SITL" in hwdef_dir:
+            board.toolchain = None
+        else:
+            raise ValueError(f"Unable to determine toolchain for {hwdef_dir}")
+
+    def _set_hal(self, board, hwdef_dir):
+        """Set HAL based on hwdef_dir"""
+        if "Linux" in hwdef_dir:
+            board.hal = "Linux"
+        elif "ChibiOS" in hwdef_dir:
+            board.hal = "ChibiOS"
+        elif "ESP32" in hwdef_dir:
+            board.hal = "ESP32"
+        elif "SITL" in hwdef_dir:
+            board.hal = "SITL"
+        elif "QURT" in hwdef_dir:
+            board.hal = "QURT"
+        else:
+            raise ValueError(f"Unable to determine HAL for {hwdef_dir}")
+
     def add_hwdefs_from_hwdef_dir(self, hwdef_dir):
         for adir in os.listdir(hwdef_dir):
-            if adir is None:
+            if self._should_skip_directory(adir, hwdef_dir):
                 continue
-            if not os.path.isdir(os.path.join(hwdef_dir, adir)):
-                continue
-            if adir in ["scripts", "common", "STM32CubeConf"]:
-                continue
+            
             filepath = os.path.join(hwdef_dir, adir, "hwdef.dat")
             if not os.path.exists(filepath):
                 continue
-            filepath = os.path.join(hwdef_dir, adir, "hwdef.dat")
 
             # FIXME: we really should be using hwdef.py to parse
             # these, but it's too slow.  We use board_list in some
@@ -99,57 +165,17 @@ class BoardList(object):
             board = Board(adir)
             self.boards.append(board)
             board_toolchain_set = False
+            
             for line in text:
-                if re.match(r"^\s*env AP_PERIPH 1", line):
-                    board.is_ap_periph = 1
-                if re.match(r"^\s*env AP_PERIPH_HEAVY 1", line):
-                    board.is_ap_periph = 1
-
-                # a hwdef can specify which vehicles this target is valid for:
-                match = re.match(r"AUTOBUILD_TARGETS\s*(.*)", line)
-                if match is not None:
-                    mname = match.group(1)
-                    if mname.lower() == 'none':
-                        board.autobuild_targets = []
-                    else:
-                        board.autobuild_targets = [
-                            x.rstrip().lstrip().lower() for x in mname.split(",")
-                        ]
-
-                m = re.match(r"\s*env\s*TOOLCHAIN\s*([-\w]+)\s*", line)
-                if m is not None:
-                    board.toolchain = m.group(1)
-                    board_toolchain_set = True
-                    if board.toolchain == 'native':
-                        board.toolchain = None
+                if self._parse_hwdef_line(line, board):
+                    if 'TOOLCHAIN' in line:
+                        board_toolchain_set = True
 
             # toolchain not in hwdef; make up some defaults:
             if not board_toolchain_set:
-                if "Linux" in hwdef_dir:
-                    board.toolchain = 'arm-linux-gnueabihf'
-                elif "ChibiOS" in hwdef_dir:
-                    board.toolchain = 'arm-none-eabi'
-                elif "ESP32" in hwdef_dir:
-                    board.toolchain = 'xtensa-esp32-elf'
-                elif "QURT" in hwdef_dir:
-                    board.toolchain = "aarch64-linux-gnu"
-                elif "SITL" in hwdef_dir:
-                    board.toolchain = None
-                else:
-                    raise ValueError(f"Unable to determine toolchain for {hwdef_dir}")
+                self._set_default_toolchain(board, hwdef_dir)
 
-            if "Linux" in hwdef_dir:
-                board.hal = "Linux"
-            elif "ChibiOS" in hwdef_dir:
-                board.hal = "ChibiOS"
-            elif "ESP32" in hwdef_dir:
-                board.hal = "ESP32"
-            elif "SITL" in hwdef_dir:
-                board.hal = "SITL"
-            elif "QURT" in hwdef_dir:
-                board.hal = "QURT"
-            else:
-                raise ValueError(f"Unable to determine HAL for {hwdef_dir}")
+            self._set_hal(board, hwdef_dir)
 
     def read_hwdef(self, filepath):
         ret = []
@@ -163,6 +189,46 @@ class BoardList(object):
                 ret += [line]
         return ret
 
+    def _get_default_skip_list(self):
+        """Get default list of boards to skip"""
+        return [
+            # IOMCU:
+            "iomcu",
+            'iomcu_f103_8MHz',
+
+            # bdshot
+            "fmuv3-bdshot",
+
+            # renamed to KakuteH7Mini-Nand
+            "KakuteH7Miniv2",
+
+            # renamed to AtomRCF405NAVI
+            "AtomRCF405"
+
+            # other
+            "crazyflie2",
+            "CubeOrange-joey",
+            "luminousbee4",
+            "MazzyStarDrone",
+            "omnibusf4pro-one",
+            "skyviper-f412-rev1",
+            "SkystarsH7HD",
+            "*-ODID",
+            "*-ODID-heli",
+        ]
+
+    def _filter_by_build_target(self, boards, build_target):
+        """Filter boards by build target"""
+        newret = []
+        for x in boards:
+            for b in self.boards:
+                if b.name.lower() != x.lower():
+                    continue
+                if build_target.lower() not in [y.lower() for y in b.autobuild_targets]:
+                    continue
+                newret.append(x)
+        return newret
+
     def find_autobuild_boards(self, build_target=None, skip : Collection[str] = None):
         ret = []
         for board in self.boards:
@@ -175,48 +241,17 @@ class BoardList(object):
         # should probably have a line in the hwdef indicating they
         # shouldn't be auto-built...
         if skip is None:
-            skip = [
-                # IOMCU:
-                "iomcu",
-                'iomcu_f103_8MHz',
-
-                # bdshot
-                "fmuv3-bdshot",
-
-                # renamed to KakuteH7Mini-Nand
-                "KakuteH7Miniv2",
-
-                # renamed to AtomRCF405NAVI
-                "AtomRCF405"
-
-                # other
-                "crazyflie2",
-                "CubeOrange-joey",
-                "luminousbee4",
-                "MazzyStarDrone",
-                "omnibusf4pro-one",
-                "skyviper-f412-rev1",
-                "SkystarsH7HD",
-                "*-ODID",
-                "*-ODID-heli",
-            ]
+            skip = self._get_default_skip_list()
 
         ret = filter(lambda x : not in_boardlist(skip, x), ret)
 
         # if the caller has supplied a vehicle to limit to then we do that here:
         if build_target is not None:
-            # Slow down: n^2 algorithm ahead
-            newret = []
-            for x in ret:
-                for b in self.boards:
-                    if b.name.lower() != x.lower():
-                        continue
-                    if build_target.lower() not in [y.lower() for y in b.autobuild_targets]:
-                        continue
-                    newret.append(x)
-            ret = newret
+            ret = self._filter_by_build_target(list(ret), build_target)
+        else:
+            ret = list(ret)
 
-        return sorted(list(ret))
+        return sorted(ret)
 
     def find_ap_periph_boards(self, skip : Collection[str] = None):
         if skip is None:

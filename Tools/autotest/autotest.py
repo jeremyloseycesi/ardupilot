@@ -40,6 +40,10 @@ from vehicle_test_suite import Test
 
 tester = None
 
+# Constants for duplicated literals
+FAILED_TEXT_HTML = '<span class="failed-text">FAILED</span>'
+TEST_BALANCEBOT = "test.BalanceBot"
+
 
 def buildlogs_dirpath():
     """Return BUILDLOGS directory path."""
@@ -244,7 +248,7 @@ def alarm_handler(signum, frame):
                 tester.rc_thread.join()
                 tester.rc_thread = None
         results.add('TIMEOUT',
-                    '<span class="failed-text">FAILED</span>',
+                    FAILED_TEXT_HTML,
                     opts.timeout)
         util.pexpect_close_all()
         convert_gpx()
@@ -358,7 +362,7 @@ tester_class_map = {
     "test.PlaneTests1c": arduplane.AutoTestPlaneTests1c,
     "test.QuadPlane": quadplane.AutoTestQuadPlane,
     "test.Rover": rover.AutoTestRover,
-    "test.BalanceBot": balancebot.AutoTestBalanceBot,
+    TEST_BALANCEBOT: balancebot.AutoTestBalanceBot,
     "test.Sailboat": sailboat.AutoTestSailboat,
     "test.Helicopter": helicopter.AutoTestHelicopter,
     "test.Sub": ardusub.AutoTestSub,
@@ -404,15 +408,9 @@ def run_specific_test(step, *args, **kwargs):
     return tester.autotest(tests=run, allow_skips=False, step_name=step), tester
 
 
-def run_step(step):
-    """Run one step."""
-    # remove old logs
-    util.run_cmd('rm -f logs/*.BIN logs/LASTLOG.TXT')
-
-    if step == "prerequisites":
-        return test_prerequisites()
-
-    build_opts = {
+def get_build_opts_dict():
+    """Create and return build options dictionary."""
+    return {
         "j": opts.j,
         "debug": opts.debug,
         "clean": not opts.no_clean,
@@ -428,6 +426,86 @@ def run_step(step):
         "num_aux_imus" : opts.num_aux_imus,
         "dronecan_tests" : opts.dronecan_tests,
     }
+
+
+def handle_vehicle_binary_build(step, vehicle_binary, board, build_opts):
+    """Handle building a vehicle binary."""
+    try:
+        binary = binary_path(step, debug=opts.debug)
+        os.unlink(binary)
+    except (FileNotFoundError, ValueError):
+        pass
+    return util.build_SITL(vehicle_binary, board=board, **build_opts)
+
+
+def get_supplementary_binaries(step):
+    """Get supplementary binaries for a test step."""
+    supplementary_binaries = []
+    for key, value in supplementary_test_binary_map.items():
+        if step.startswith(key):
+            # this test needs to use supplementary binaries
+            for supplementary_test_binary in value:
+                a = supplementary_test_binary.split(':')
+                if len(a) != 4:
+                    raise ValueError("Bad supplementary_test_binary %s" % supplementary_test_binary)
+                config_name = a[0]
+                binary_name = a[1]
+                instance_num = int(a[2])
+                param_file = a[3].split(",")
+                bin_path = util.reltopdir(os.path.join('build', config_name, 'bin', binary_name))
+                customisation = '-I {}'.format(instance_num)
+                sup_binary = {"binary" : bin_path,
+                              "customisation" : customisation,
+                              "param_file" : param_file}
+                supplementary_binaries.append(sup_binary)
+            # we are running in conjunction with a supplementary app
+            # can't have speedup
+            opts.speedup = 1.0
+            break
+    return supplementary_binaries
+
+
+def get_fly_opts_dict(supplementary_binaries, build_opts):
+    """Create and return fly options dictionary."""
+    fly_opts = {
+        "viewerip": opts.viewerip,
+        "use_map": opts.map,
+        "valgrind": opts.valgrind,
+        "callgrind": opts.callgrind,
+        "gdb": opts.gdb,
+        "gdb_no_tui": opts.gdb_no_tui,
+        "lldb": opts.lldb,
+        "strace": opts.strace,
+        "gdbserver": opts.gdbserver,
+        "breakpoints": opts.breakpoint,
+        "disable_breakpoints": opts.disable_breakpoints,
+        "_show_test_timings": opts.show_test_timings,
+        "force_ahrs_type": opts.force_ahrs_type,
+        "num_aux_imus" : opts.num_aux_imus,
+        "replay": opts.replay,
+        "logs_dir": buildlogs_dirpath(),
+        "sup_binaries": supplementary_binaries,
+        "reset_after_every_test": opts.reset_after_every_test,
+        "build_opts": copy.copy(build_opts),
+        "generate_junit": opts.junit,
+        "enable_fgview": opts.enable_fgview,
+    }
+    if opts.speedup is not None:
+        fly_opts["speedup"] = opts.speedup
+
+    fly_opts["move_logs_on_test_failure"] = opts.move_logs_on_test_failure
+    return fly_opts
+
+
+def run_step(step):
+    """Run one step."""
+    # remove old logs
+    util.run_cmd('rm -f logs/*.BIN logs/LASTLOG.TXT')
+
+    if step == "prerequisites":
+        return test_prerequisites()
+
+    build_opts = get_build_opts_dict()
 
     if opts.Werror:
         build_opts['extra_configure_args'].append("--Werror")
@@ -467,70 +545,14 @@ def run_step(step):
         return util.build_replay(board='SITL')
 
     if vehicle_binary is not None:
-        try:
-            binary = binary_path(step, debug=opts.debug)
-            os.unlink(binary)
-        except (FileNotFoundError, ValueError):
-            pass
-        return util.build_SITL(
-            vehicle_binary,
-            board=board,
-            **build_opts
-        )
+        return handle_vehicle_binary_build(step, vehicle_binary, board, build_opts)
 
     binary = binary_path(step, debug=opts.debug)
 
     # see if we need any supplementary binaries
-    supplementary_binaries = []
-    for key, value in supplementary_test_binary_map.items():
-        if step.startswith(key):
-            # this test needs to use supplementary binaries
-            for supplementary_test_binary in value:
-                a = supplementary_test_binary.split(':')
-                if len(a) != 4:
-                    raise ValueError("Bad supplementary_test_binary %s" % supplementary_test_binary)
-                config_name = a[0]
-                binary_name = a[1]
-                instance_num = int(a[2])
-                param_file = a[3].split(",")
-                bin_path = util.reltopdir(os.path.join('build', config_name, 'bin', binary_name))
-                customisation = '-I {}'.format(instance_num)
-                sup_binary = {"binary" : bin_path,
-                              "customisation" : customisation,
-                              "param_file" : param_file}
-                supplementary_binaries.append(sup_binary)
-            # we are running in conjunction with a supplementary app
-            # can't have speedup
-            opts.speedup = 1.0
-            break
+    supplementary_binaries = get_supplementary_binaries(step)
 
-    fly_opts = {
-        "viewerip": opts.viewerip,
-        "use_map": opts.map,
-        "valgrind": opts.valgrind,
-        "callgrind": opts.callgrind,
-        "gdb": opts.gdb,
-        "gdb_no_tui": opts.gdb_no_tui,
-        "lldb": opts.lldb,
-        "strace": opts.strace,
-        "gdbserver": opts.gdbserver,
-        "breakpoints": opts.breakpoint,
-        "disable_breakpoints": opts.disable_breakpoints,
-        "_show_test_timings": opts.show_test_timings,
-        "force_ahrs_type": opts.force_ahrs_type,
-        "num_aux_imus" : opts.num_aux_imus,
-        "replay": opts.replay,
-        "logs_dir": buildlogs_dirpath(),
-        "sup_binaries": supplementary_binaries,
-        "reset_after_every_test": opts.reset_after_every_test,
-        "build_opts": copy.copy(build_opts),
-        "generate_junit": opts.junit,
-        "enable_fgview": opts.enable_fgview,
-    }
-    if opts.speedup is not None:
-        fly_opts["speedup"] = opts.speedup
-
-    fly_opts["move_logs_on_test_failure"] = opts.move_logs_on_test_failure
+    fly_opts = get_fly_opts_dict(supplementary_binaries, build_opts)
 
     # handle "test.Copter" etc:
     if step in tester_class_map:
@@ -706,6 +728,43 @@ def write_fullresults():
     write_webresults(results)
 
 
+def handle_test_success(step, t1):
+    """Handle successful test completion."""
+    results.add(step, '<span class="passed-text">PASSED</span>', time.time() - t1)
+    print(">>>> PASSED STEP: %s at %s" % (step, time.asctime()))
+
+
+def handle_test_failure(step, t1, failed, failed_testinstances, testinstance):
+    """Handle test failure."""
+    print(">>>> FAILED STEP: %s at %s" % (step, time.asctime()))
+    failed.append(step)
+    if testinstance is not None:
+        if failed_testinstances.get(step) is None:
+            failed_testinstances[step] = []
+        failed_testinstances[step].append(testinstance)
+    results.add(step, FAILED_TEXT_HTML, time.time() - t1)
+
+
+def handle_test_exception(step, t1, msg, failed):
+    """Handle test exception."""
+    failed.append(step)
+    print(">>>> FAILED STEP: %s at %s (%s)" % (step, time.asctime(), msg))
+    traceback.print_exc(file=sys.stdout)
+    results.add(step, FAILED_TEXT_HTML, time.time() - t1)
+
+
+def print_failure_summary(failed_testinstances):
+    """Print summary of failed tests."""
+    keys = failed_testinstances.keys()
+    if len(keys):
+        print("Failure Summary:")
+    for key in keys:
+        print("  %s:" % key)
+        for testinstance in failed_testinstances[key]:
+            for failure in testinstance.fail_list:
+                print("  " + str(failure))
+
+
 def run_tests(steps):
     """Run a list of steps."""
 
@@ -731,539 +790,3 @@ def run_tests(steps):
         util.pexpect_close_all()
 
         t1 = time.time()
-        print(">>>> RUNNING STEP: %s at %s" % (step, time.asctime()))
-        try:
-            success = run_step(step)
-            testinstance = None
-            if isinstance(success, tuple):
-                (success, testinstance) = success
-            if success:
-                results.add(step, '<span class="passed-text">PASSED</span>',
-                            time.time() - t1)
-                print(">>>> PASSED STEP: %s at %s" % (step, time.asctime()))
-            else:
-                print(">>>> FAILED STEP: %s at %s" % (step, time.asctime()))
-                passed = False
-                failed.append(step)
-                if testinstance is not None:
-                    if failed_testinstances.get(step) is None:
-                        failed_testinstances[step] = []
-                    failed_testinstances[step].append(testinstance)
-                results.add(step, '<span class="failed-text">FAILED</span>',
-                            time.time() - t1)
-        except Exception as msg:  # noqa: BLE001
-            passed = False
-            failed.append(step)
-            print(">>>> FAILED STEP: %s at %s (%s)" %
-                  (step, time.asctime(), msg))
-            traceback.print_exc(file=sys.stdout)
-            results.add(step,
-                        '<span class="failed-text">FAILED</span>',
-                        time.time() - t1)
-
-        if tester is not None and tester.rc_thread is not None:
-            if passed:
-                print("BAD: RC Thread still alive after run_step")
-            tester.rc_thread_should_quit = True
-            tester.rc_thread.join()
-            tester.rc_thread = None
-
-    if not passed:
-        keys = failed_testinstances.keys()
-        if len(keys):
-            print("Failure Summary:")
-        for key in keys:
-            print("  %s:" % key)
-            for testinstance in failed_testinstances[key]:
-                for failure in testinstance.fail_list:
-                    print("  " + str(failure))
-
-        print("FAILED %u tests: %s" % (len(failed), failed))
-
-    util.pexpect_close_all()
-
-    write_fullresults()
-
-    return passed
-
-
-vehicle_list = ['Sub', 'Copter', 'Plane', 'Tracker', 'Rover', 'QuadPlane', 'BalanceBot', 'Helicopter', 'Sailboat', 'Blimp']
-
-
-def list_subtests():
-    """Print the list of tests and tests description for each vehicle."""
-    for vehicle in sorted(vehicle_list):
-        tester_class = tester_class_map["test.%s" % vehicle]
-        tester = tester_class("/bin/true", None)
-        subtests = tester.tests()
-        sorted_list = []
-        for subtest in subtests:
-            if str(type(subtest)) == "<class 'method'>":
-                subtest = Test(subtest)
-            sorted_list.append([subtest.name, subtest.description])
-        sorted_list.sort()
-
-        print("%s:" % vehicle)
-        for subtest in sorted_list:
-            print("    %s: %s" % (subtest[0], subtest[1]))
-        print("")
-
-
-def list_subtests_for_vehicle(vehicle_type):
-    """Print the list of tests for a vehicle."""
-    # Check that we aren't in a sub test
-    if "Test" in vehicle_type:
-        vehicle_type = re.findall('[A-Z][a-z0-9]*', vehicle_type)[0]
-    if vehicle_type in vehicle_list:
-        tester_class = tester_class_map["test.%s" % vehicle_type]
-        tester = tester_class("/bin/true", None)
-        subtests = tester.tests()
-        sorted_list = []
-        for subtest in subtests:
-            if not isinstance(subtest, Test):
-                subtest = Test(subtest)
-            sorted_list.append([subtest.name, subtest.description])
-        sorted_list.sort()
-        for subtest in sorted_list:
-            print("%s " % subtest[0], end='')
-        print("")  # needed to clear the trailing %
-
-
-if __name__ == "__main__":
-    ''' main program '''
-    os.environ['PYTHONUNBUFFERED'] = '1'
-
-    if sys.platform != "darwin":
-        os.putenv('TMPDIR', util.reltopdir('tmp'))
-
-    class MyOptionParser(optparse.OptionParser):
-        """Custom option parse class."""
-
-        def format_epilog(self, formatter):
-            """Return customized option parser epilog."""
-            return self.epilog
-
-    parser = MyOptionParser(
-        "autotest", epilog=""
-        "e.g. autotest.py build.Rover test.Rover # test Rover\n"
-        "e.g. autotest.py build.Rover test.Rover build.Plane test.Plane # test Rover and Plane\n"
-        "e.g. autotest.py --debug --valgrind build.Rover test.Rover # test Rover under Valgrind\n"
-        "e.g. autotest.py --debug --gdb build.Tracker test.Tracker # run Tracker under gdb\n"
-        "e.g. autotest.py --debug --gdb build.Sub test.Sub.DiveManual # do specific Sub test\n"
-    )
-    parser.add_option("--autotest-server",
-                      action='store_true',
-                      default=False,
-                      help='Run in autotest-server mode; dangerous!')
-    parser.add_option("--move-logs-on-test-failure",
-                      action='store_true',
-                      default=None,
-                      help='Move logs to ../buildlogs if a test fails')
-    parser.add_option("--skip",
-                      type='string',
-                      default='',
-                      help='list of steps to skip (comma separated)')
-    parser.add_option("--list",
-                      action='store_true',
-                      default=False,
-                      help='list the available steps')
-    parser.add_option("--list-subtests",
-                      action='store_true',
-                      default=False,
-                      help='list available subtests e.g. test.Copter')
-    parser.add_option("--viewerip",
-                      default=None,
-                      help='IP address to send MAVLink and fg packets to')
-    parser.add_option("--enable-fgview",
-                      action='store_true',
-                      help="Enable FlightGear output")
-    parser.add_option("--map",
-                      action='store_true',
-                      default=False,
-                      help='show map')
-    parser.add_option("--experimental",
-                      default=False,
-                      action='store_true',
-                      help='enable experimental tests')
-    parser.add_option("--timeout",
-                      default=None,
-                      type='int',
-                      help='maximum runtime in seconds')
-    parser.add_option("--show-test-timings",
-                      action="store_true",
-                      default=False,
-                      help="show how long each test took to run")
-    parser.add_option("--validate-parameters",
-                      action="store_true",
-                      default=False,
-                      help="validate vehicle parameter files")
-    parser.add_option("--Werror",
-                      action='store_true',
-                      default=False,
-                      help='configure with --Werror')
-    parser.add_option("--junit",
-                      default=False,
-                      action='store_true',
-                      help='Generate Junit XML tests report')
-
-    group_build = optparse.OptionGroup(parser, "Build options")
-    group_build.add_option("--no-configure",
-                           default=False,
-                           action='store_true',
-                           help='do not configure before building',
-                           dest="no_configure")
-    group_build.add_option("", "--waf-configure-args",
-                           action="append",
-                           dest="waf_configure_args",
-                           type="string",
-                           default=[],
-                           help="extra arguments passed to waf in configure")
-    group_build.add_option("-j", default=None, type='int', help='build CPUs')
-    group_build.add_option("--no-clean",
-                           default=False,
-                           action='store_true',
-                           help='do not clean before building',
-                           dest="no_clean")
-    group_build.add_option("--debug",
-                           default=None,
-                           action='store_true',
-                           help='make built SITL binaries debug binaries')
-    group_build.add_option("--no-debug",
-                           default=None,
-                           action='store_true',
-                           help='do not make built SITL binaries debug binaries')
-    group_build.add_option("--coverage",
-                           default=False,
-                           action='store_true',
-                           help='make built binaries coverage binaries')
-    group_build.add_option("--enable-math-check-indexes",
-                           default=False,
-                           action="store_true",
-                           dest="math_check_indexes",
-                           help="enable checking of math indexes")
-    group_build.add_option("--postype-single",
-                           default=False,
-                           action="store_true",
-                           dest="postype_single",
-                           help="force single precision copter position controller")
-    group_build.add_option("--ekf-single",
-                           default=False,
-                           action="store_true",
-                           dest="ekf_single",
-                           help="force single precision EKF")
-    group_build.add_option("--force-32bit",
-                           default=False,
-                           action='store_true',
-                           dest="force_32bit",
-                           help="compile sitl using 32-bit")
-    group_build.add_option("", "--ubsan",
-                           default=False,
-                           action='store_true',
-                           dest="ubsan",
-                           help="compile sitl with undefined behaviour sanitiser")
-    group_build.add_option("", "--ubsan-abort",
-                           default=False,
-                           action='store_true',
-                           dest="ubsan_abort",
-                           help="compile sitl with undefined behaviour sanitiser and abort on error")
-    group_build.add_option("--num-aux-imus",
-                           dest="num_aux_imus",
-                           default=0,
-                           type='int',
-                           help='number of auxiliary IMUs to simulate')
-    group_build.add_option("--enable-dronecan-tests",
-                           default=False,
-                           action='store_true',
-                           dest="dronecan_tests",
-                           help="enable dronecan tests")
-    parser.add_option_group(group_build)
-
-    group_sim = optparse.OptionGroup(parser, "Simulation options")
-    group_sim.add_option("--speedup",
-                         default=None,
-                         type='int',
-                         help='speedup to run the simulations at')
-    group_sim.add_option("--valgrind",
-                         default=False,
-                         action='store_true',
-                         help='run ArduPilot binaries under valgrind')
-    group_sim.add_option("", "--callgrind",
-                         action='store_true',
-                         default=False,
-                         help="enable valgrind for performance analysis (slow!!)")
-    group_sim.add_option("--gdb",
-                         default=False,
-                         action='store_true',
-                         help='run ArduPilot binaries under gdb')
-    group_sim.add_option("--gdb-no-tui",
-                         default=False,
-                         action='store_true',
-                         help='when running under GDB do NOT start in TUI mode')
-    group_sim.add_option("--gdbserver",
-                         default=False,
-                         action='store_true',
-                         help='run ArduPilot binaries under gdbserver')
-    group_sim.add_option("--lldb",
-                         default=False,
-                         action='store_true',
-                         help='run ArduPilot binaries under lldb')
-    group_sim.add_option("", "--strace",
-                         action='store_true',
-                         default=False,
-                         help="strace the ArduPilot binary")
-    group_sim.add_option("-B", "--breakpoint",
-                         type='string',
-                         action="append",
-                         default=[],
-                         help="add a breakpoint at given location in debugger")
-    group_sim.add_option("--disable-breakpoints",
-                         default=False,
-                         action='store_true',
-                         help="disable all breakpoints before starting")
-    group_sim.add_option("", "--force-ahrs-type",
-                         dest="force_ahrs_type",
-                         default=None,
-                         help="force a specific AHRS type (e.g. 10 for SITL-ekf")
-    group_sim.add_option("", "--replay",
-                         action='store_true',
-                         help="enable replay logging for tests")
-    parser.add_option_group(group_sim)
-
-    group_completion = optparse.OptionGroup(parser, "Completion helpers")
-    group_completion.add_option("--list-vehicles",
-                                action='store_true',
-                                default=False,
-                                help='list available vehicles')
-    group_completion.add_option("--list-vehicles-test",
-                                action='store_true',
-                                default=False,
-                                help='list available vehicle tester')
-    group_completion.add_option("--list-subtests-for-vehicle",
-                                type='string',
-                                default="",
-                                help='list available subtests for a vehicle e.g Copter')
-    group_completion.add_option("--reset-after-every-test",
-                                action='store_true',
-                                default=False,
-                                help='reset everything after every test run')
-    parser.add_option_group(group_completion)
-
-    opts, args = parser.parse_args()
-
-    # canonicalise on opts.debug:
-    if opts.debug is None and opts.no_debug is None:
-        # default is to create debug SITL binaries
-        opts.debug = True
-    elif opts.debug is not None and opts.no_debug is not None:
-        if opts.debug == opts.no_debug:
-            raise ValueError("no_debug != !debug")
-    elif opts.no_debug is not None:
-        opts.debug = not opts.no_debug
-
-    if opts.timeout is None:
-        opts.timeout = 5400
-        # adjust if we're running in a regime which may slow us down e.g. Valgrind
-        if opts.valgrind:
-            opts.timeout *= 10
-        elif opts.callgrind:
-            opts.timeout *= 10
-        elif opts.gdb:
-            opts.timeout = None
-
-    # default to moving logs when running in autotest-server mode:
-    if opts.move_logs_on_test_failure is None:
-        opts.move_logs_on_test_failure = opts.autotest_server
-
-    if os.getenv("GITHUB_ACTIONS") == "true":
-        opts.move_logs_on_test_failure = True
-
-    steps = [
-        'prerequisites',
-        'build.Binaries',
-        'build.All',
-        'build.Parameters',
-
-        'build.Replay',
-
-        'build.unit_tests',
-        'run.unit_tests',
-        'build.examples',
-        'run.examples',
-
-        'build.Plane',
-        'test.Plane',
-        'test.QuadPlane',
-
-        'build.Rover',
-        'test.Rover',
-        'test.BalanceBot',
-        'test.Sailboat',
-
-        'build.Copter',
-        'test.Copter',
-
-        'build.Helicopter',
-        'test.Helicopter',
-
-        'build.Tracker',
-        'test.Tracker',
-
-        'build.Sub',
-        'test.Sub',
-
-        'build.Blimp',
-        'test.Blimp',
-
-        'build.SITLPeriphUniversal',
-        'test.CAN',
-
-        'build.SITLPeriphBattMon',
-        'test.BattCAN',
-
-        # convertgps disabled as it takes 5 hours
-        # 'convertgpx',
-    ]
-
-    moresteps = [
-        'test.CopterTests1a',
-        'test.CopterTests1b',
-        'test.CopterTests1c',
-        'test.CopterTests1d',
-        'test.CopterTests1e',
-
-        'test.CopterTests2a',
-        'test.CopterTests2b',
-
-        'test.PlaneTests1a',
-        'test.PlaneTests1b',
-        'test.PlaneTests1c',
-
-        'clang-scan-build',
-    ]
-
-    # canonicalise the step names.  This allows
-    # backwards-compatability from the hodge-podge
-    # fly.ArduCopter/drive.APMrover2 to the more common test.Copter
-    # test.Rover
-    step_mapping = {
-        "build.ArduPlane": "build.Plane",
-        "build.ArduCopter": "build.Copter",
-        "build.APMrover2": "build.Rover",
-        "build.ArduSub": "build.Sub",
-        "build.AntennaTracker": "build.Tracker",
-        "fly.ArduCopter": "test.Copter",
-        "fly.ArduPlane": "test.Plane",
-        "fly.QuadPlane": "test.QuadPlane",
-        "dive.ArduSub": "test.Sub",
-        "drive.APMrover2": "test.Rover",
-        "drive.BalanceBot": "test.BalanceBot",
-        "drive.balancebot": "test.BalanceBot",
-        "fly.CopterAVC": "test.Helicopter",
-        "test.AntennaTracker": "test.Tracker",
-        "fly.ArduCopterTests1a": "test.CopterTests1a",
-        "fly.ArduCopterTests1b": "test.CopterTests1b",
-        "fly.ArduCopterTests1c": "test.CopterTests1c",
-        "fly.ArduCopterTests1d": "test.CopterTests1d",
-        "fly.ArduCopterTests1e": "test.CopterTests1e",
-
-        "fly.ArduCopterTests2a": "test.CopterTests2a",
-        "fly.ArduCopterTests2b": "test.CopterTests2b",
-
-    }
-
-    # form up a list of bits NOT to run, mapping from old step names
-    # to new step names as appropriate.
-    skipsteps = opts.skip.split(',')
-    new_skipsteps = []
-    for skipstep in skipsteps:
-        if skipstep in step_mapping:
-            new_skipsteps.append(step_mapping[skipstep])
-        else:
-            new_skipsteps.append(skipstep)
-    skipsteps = new_skipsteps
-
-    # ensure we catch timeouts
-    signal.signal(signal.SIGALRM, alarm_handler)
-    if opts.timeout is not None:
-        signal.alarm(opts.timeout)
-
-    if opts.list:
-        for step in steps:
-            print(step)
-        sys.exit(0)
-
-    if opts.list_subtests:
-        list_subtests()
-        sys.exit(0)
-
-    if opts.list_subtests_for_vehicle:
-        list_subtests_for_vehicle(opts.list_subtests_for_vehicle)
-        sys.exit(0)
-
-    if opts.list_vehicles_test:
-        print(' '.join(__bin_names.keys()))
-        sys.exit(0)
-
-    if opts.list_vehicles:
-        print(' '.join(vehicle_list))
-        sys.exit(0)
-
-    util.mkdir_p(buildlogs_dirpath())
-
-    lckfile = buildlogs_path('autotest.lck')
-    print("lckfile=%s" % repr(lckfile))
-    lck = util.lock_file(lckfile)
-
-    if lck is None:
-        print("autotest is locked - exiting.  lckfile=(%s)" % (lckfile,))
-        sys.exit(0)
-
-    atexit.register(util.pexpect_close_all)
-
-    # provide backwards-compatability from (e.g.) drive.APMrover2 -> test.Rover
-    newargs = []
-    for arg in args:
-        for _from, to in step_mapping.items():
-            arg = re.sub("^%s" % _from, to, arg)
-        newargs.append(arg)
-    args = newargs
-
-    if len(args) == 0 and not opts.autotest_server:
-        print("Steps must be supplied; try --list and/or --list-subtests or --help")
-        sys.exit(1)
-
-    if len(args) > 0:
-        # allow a wildcard list of steps
-        matched = []
-        for a in args:
-            matches = [step for step in steps
-                       if fnmatch.fnmatch(step.lower(), a.lower())]
-            x = find_specific_test_to_run(a)
-            if x is not None:
-                matches.append(x)
-
-            if a in moresteps:
-                matches.append(a)
-
-            if not len(matches):
-                print("No steps matched {}".format(a))
-                sys.exit(1)
-            matched.extend(matches)
-        steps = matched
-
-    # skip steps according to --skip option:
-    steps_to_run = [s for s in steps if should_run_step(s)]
-
-    results = TestResults()
-
-    try:
-        if not run_tests(steps_to_run):
-            sys.exit(1)
-    except KeyboardInterrupt:
-        print("KeyboardInterrupt caught; closing pexpect connections")
-        util.pexpect_close_all()
-        raise
-    except Exception:
-        # make sure we kill off any children
-        util.pexpect_close_all()
-        raise

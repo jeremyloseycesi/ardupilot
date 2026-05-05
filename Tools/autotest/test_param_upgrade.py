@@ -147,22 +147,8 @@ class TestParamUpgradeForVehicle():
         self.run_eedump_before = run_eedump_before
         self.run_eedump_after = run_eedump_after
 
-    def run_program(self, prefix, cmd_list, show_output=True, env=None, show_output_on_error=True, show_command=None, cwd="."):
-        if show_command is None:
-            show_command = True
-        if show_command:
-            cmd = " ".join(cmd_list)
-            if cwd is None:
-                cwd = "."
-            self.progress(f"Running ({cmd}) in ({cwd})")
-        p = subprocess.Popen(
-            cmd_list,
-            stdin=None,
-            stdout=subprocess.PIPE,
-            close_fds=True,
-            stderr=subprocess.STDOUT,
-            cwd=cwd,
-            env=env)
+    def handle_process_output(self, p, prefix, show_output):
+        """Extract process output handling to reduce complexity"""
         output = ""
         while True:
             x = p.stdout.readline()
@@ -183,6 +169,10 @@ class TestParamUpgradeForVehicle():
                 print(some_output)
             else:
                 output += some_output
+        return output, returncode
+
+    def handle_process_failure(self, returncode, cmd_list, output, show_output, show_output_on_error):
+        """Extract process failure handling to reduce complexity"""
         (_, status) = returncode
         if status != 0:
             if not show_output and show_output_on_error:
@@ -199,6 +189,26 @@ class TestParamUpgradeForVehicle():
                 self.progress("Writing process failure file failed")
             raise subprocess.CalledProcessError(
                 returncode, cmd_list)
+
+    def run_program(self, prefix, cmd_list, show_output=True, env=None, show_output_on_error=True, show_command=None, cwd="."):
+        if show_command is None:
+            show_command = True
+        if show_command:
+            cmd = " ".join(cmd_list)
+            if cwd is None:
+                cwd = "."
+            self.progress(f"Running ({cmd}) in ({cwd})")
+        p = subprocess.Popen(
+            cmd_list,
+            stdin=None,
+            stdout=subprocess.PIPE,
+            close_fds=True,
+            stderr=subprocess.STDOUT,
+            cwd=cwd,
+            env=env)
+        
+        output, returncode = self.handle_process_output(p, prefix, show_output)
+        self.handle_process_failure(returncode, cmd_list, output, show_output, show_output_on_error)
         return output
 
     def find_current_git_branch_or_sha1(self):

@@ -293,31 +293,20 @@ class MagcalController(CalController):
         self.last_progress = {}
         self.set_attitute(0, 0, self.yaw, callback=self.next_rot_att_callback)
 
-    def mavlink_packet(self, m):
-        super(MagcalController, self).mavlink_packet(m)
+    def _handle_mag_cal_report(self, m):
+        """Handle MAG_CAL_REPORT message"""
+        if m.compass_id in self.last_progress:
+            self.last_progress[m.compass_id] = None
+        if len(self.last_progress.values()) and all(progress is None for progress in self.last_progress.values()):
+            self.stop()
 
-        if not self.active:
-            return
+    def _should_next_rotation(self, t):
+        """Check if we should move to next rotation"""
+        dt = t - self.rotation_start_time
+        return dt > self.max_full_turns * self.full_turn_time
 
-        if m.get_type() == 'MAG_CAL_REPORT':
-            # NOTE: This may be not the ideal way to handle it
-            if m.compass_id in self.last_progress:
-                # this is set to None so we can ensure we don't get
-                # progress reports for completed compasses.
-                self.last_progress[m.compass_id] = None
-            if len(self.last_progress.values()) and all(progress is None for progress in self.last_progress.values()):
-                self.stop()
-            return
-
-        if m.get_type() != 'MAG_CAL_PROGRESS':
-            return
-
-        if not self.rotation_start_time:
-            return
-
-        t = time.time()
-        m.time = t
-
+    def _update_progress(self, m, t):
+        """Update progress tracking for a compass"""
         if m.compass_id not in self.last_progress:
             self.last_progress[m.compass_id] = m
             m.stuck = False
@@ -327,11 +316,6 @@ class MagcalController(CalController):
         if last is None:
             raise Exception("Received progress message for completed compass")
 
-        dt = t - self.rotation_start_time
-        if dt > self.max_full_turns * self.full_turn_time:
-            self.next_rotation()
-            return
-
         if m.completion_pct == last.completion_pct:
             if m.time - last.time > self.full_turn_time / 2:
                 last.stuck = True
@@ -339,11 +323,44 @@ class MagcalController(CalController):
             self.last_progress[m.compass_id] = m
             m.stuck = False
 
+    def _all_compasses_stuck(self):
+        """Check if all compasses are stuck"""
         for p in self.last_progress.values():
             if p is not None and not p.stuck:
-                break
-        else:
+                return False
+        return True
+
+    def _handle_mag_cal_progress(self, m, t):
+        """Handle MAG_CAL_PROGRESS message"""
+        if not self.rotation_start_time:
+            return
+
+        m.time = t
+
+        if self._should_next_rotation(t):
             self.next_rotation()
+            return
+
+        self._update_progress(m, t)
+
+        if self._all_compasses_stuck():
+            self.next_rotation()
+
+    def mavlink_packet(self, m):
+        super(MagcalController, self).mavlink_packet(m)
+
+        if not self.active:
+            return
+
+        if m.get_type() == 'MAG_CAL_REPORT':
+            self._handle_mag_cal_report(m)
+            return
+
+        if m.get_type() != 'MAG_CAL_PROGRESS':
+            return
+
+        t = time.time()
+        self._handle_mag_cal_progress(m, t)
 
 
 class SitlCalibrationModule(mp_module.MPModule):

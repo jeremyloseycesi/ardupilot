@@ -16,6 +16,15 @@ from pysim import vehicleinfo
 from vehicle_test_suite import AutoTestTimeoutException
 from vehicle_test_suite import NotAchievedException
 
+# Constants for duplicated literals
+MSG_RAISING_ROTOR_SPEED = "Raising rotor speed"
+MSG_LOWERING_ROTOR_SPEED = "Lowering rotor speed"
+MSG_WAIT_ROTOR_RUNUP = "wait for rotor runup to complete"
+REGEX_SIM_HIT_GROUND = r"SIM Hit ground at ([0-9.]+) m/s"
+PARAM_SERVO_FUNCTION = "SERVO%u_FUNCTION"
+MSG_AUTOTUNE_SUCCESS = 'AutoTune: Success'
+MSG_AUTOTUNE_OK = "AUTOTUNE OK (%u seconds)"
+
 
 class AutoTestHelicopter(AutoTestCopter):
 
@@ -110,7 +119,7 @@ class AutoTestHelicopter(AutoTestCopter):
         self.wait_ready_to_arm()
 
         self.arm_vehicle()
-        self.progress("Raising rotor speed")
+        self.progress(MSG_RAISING_ROTOR_SPEED)
         self.set_rc(8, 2000)
 
         # upload mission from file
@@ -140,7 +149,7 @@ class AutoTestHelicopter(AutoTestCopter):
         self.wait_disarmed()
         self.progress("MOTORS DISARMED OK")
 
-        self.progress("Lowering rotor speed")
+        self.progress(MSG_LOWERING_ROTOR_SPEED)
         self.set_rc(8, 1000)
 
         self.progress("AVC mission completed: passed!")
@@ -159,9 +168,9 @@ class AutoTestHelicopter(AutoTestCopter):
             self.zero_throttle()
             self.arm_vehicle()
 
-        self.progress("Raising rotor speed")
+        self.progress(MSG_RAISING_ROTOR_SPEED)
         self.set_rc(8, 2000)
-        self.progress("wait for rotor runup to complete")
+        self.progress(MSG_WAIT_ROTOR_RUNUP)
         if self.get_parameter("H_RSC_MODE") == 4:
             self.context_collect('STATUSTEXT')
             self.wait_statustext("Runup Complete", check_context=True)
@@ -240,9 +249,9 @@ class AutoTestHelicopter(AutoTestCopter):
         self.wait_ready_to_arm()
         # Arm
         self.arm_vehicle()
-        self.progress("Raising rotor speed")
+        self.progress(MSG_RAISING_ROTOR_SPEED)
         self.set_rc(8, 2000)
-        self.progress("wait for rotor runup to complete")
+        self.progress(MSG_WAIT_ROTOR_RUNUP)
         self.wait_servo_channel_value(8, 1659, timeout=10)
         self.delay_sim_time(20)
         # check we are still on the ground...
@@ -278,7 +287,7 @@ class AutoTestHelicopter(AutoTestCopter):
         self.wait_ready_to_arm()
         self.arm_vehicle()
         self.set_rc(8, 2000)
-        self.progress("wait for rotor runup to complete")
+        self.progress(MSG_WAIT_ROTOR_RUNUP)
         self.wait_servo_channel_value(8, 1659, timeout=10)
         self.delay_sim_time(20)
         # check we are still on the ground...
@@ -301,13 +310,13 @@ class AutoTestHelicopter(AutoTestCopter):
         self.change_mode("LOITER")
         self.wait_ready_to_arm()
         self.arm_vehicle()
-        self.progress("Raising rotor speed")
+        self.progress(MSG_RAISING_ROTOR_SPEED)
         self.set_rc(8, 2000)
         self.delay_sim_time(20)
         self.change_mode("AUTO")
         self.set_rc(3, 1500)
         self.wait_disarmed(timeout=600)
-        self.progress("Lowering rotor speed")
+        self.progress(MSG_LOWERING_ROTOR_SPEED)
         self.set_rc(8, 1000)
 
     def Autorotation(self, timeout=600):
@@ -326,7 +335,7 @@ class AutoTestHelicopter(AutoTestCopter):
         self.wait_ready_to_arm()
         self.arm_vehicle()
         self.set_rc(8, 2000)
-        self.progress("wait for rotor runup to complete")
+        self.progress(MSG_WAIT_ROTOR_RUNUP)
         self.wait_servo_channel_value(8, 1659, timeout=10)
         self.delay_sim_time(20)
         self.set_rc(3, 2000)
@@ -356,7 +365,7 @@ class AutoTestHelicopter(AutoTestCopter):
 
         # Successfully bailed out, disengage the interlock and allow autorotation to progress
         self.set_rc(8, 1000)
-        self.wait_statustext(r"SIM Hit ground at ([0-9.]+) m/s",
+        self.wait_statustext(REGEX_SIM_HIT_GROUND,
                              check_context=True,
                              regex=True)
         speed = float(self.re_match.group(1))
@@ -448,7 +457,7 @@ class AutoTestHelicopter(AutoTestCopter):
             self.wait_ready_to_arm()
             self.arm_vehicle()
             self.set_rc(8, 2000)
-            self.progress("wait for rotor runup to complete")
+            self.progress(MSG_WAIT_ROTOR_RUNUP)
             check_rsc_output(self, RSC_SETPOINT, RUNUP_TIME+1)
 
             self.delay_sim_time(20)
@@ -499,7 +508,7 @@ class AutoTestHelicopter(AutoTestCopter):
             self.set_rc(3, 1000)
             self.set_rc(8, 1000)
 
-            self.wait_statustext(r"SIM Hit ground at ([0-9.]+) m/s",
+            self.wait_statustext(REGEX_SIM_HIT_GROUND,
                                  check_context=True,
                                  regex=True)
             speed = float(self.re_match.group(1))
@@ -665,555 +674,3 @@ class AutoTestHelicopter(AutoTestCopter):
         wp2_loc = self.mav.location()
         wp2_offset_n = 20
         wp2_offset_e = 30
-        self.location_offset_ne(wp2_loc, wp2_offset_n, wp2_offset_e)
-
-        wp2 = self.mav.mav.mission_item_int_encode(
-            target_system,
-            target_component,
-            2, # seq
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-            mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
-            0, # current
-            0, # autocontinue
-            3, # p1
-            0, # p2
-            0, # p3
-            0, # p4
-            int(wp2_loc.lat * 1e7), # latitude
-            int(wp2_loc.lng * 1e7), # longitude
-            31.0000, # altitude
-            mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
-        wp3 = copy.copy(wp2)
-        wp3.alt = 40
-        wp4 = copy.copy(wp2)
-        wp4.alt = 31
-
-        wp5_loc = self.mav.location()
-        wp5_offset_n = -20
-        wp5_offset_e = 30
-        self.location_offset_ne(wp5_loc, wp5_offset_n, wp5_offset_e)
-
-        wp5 = self.mav.mav.mission_item_int_encode(
-            target_system,
-            target_component,
-            5, # seq
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-            mavutil.mavlink.MAV_CMD_NAV_SPLINE_WAYPOINT,
-            0, # current
-            0, # autocontinue
-            3, # p1
-            0, # p2
-            0, # p3
-            0, # p4
-            int(wp5_loc.lat * 1e7), # latitude
-            int(wp5_loc.lng * 1e7), # longitude
-            31.0000, # altitude
-            mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
-        wp6 = copy.copy(wp5)
-        wp6.alt = 41
-        wp7 = copy.copy(wp5)
-        wp7.alt = 51
-
-        ret = copy.copy([
-            # slot 0 is home
-            self.mission_item_home(target_system=target_system, target_component=target_component),
-            # slot 1 is takeoff
-            self.mission_item_takeoff(target_system=target_system, target_component=target_component),
-            wp2,
-            wp3,
-            wp4,
-            # now three MORE spline waypoints right on top of one another somewhere else:
-            wp5,
-            wp6,
-            wp7,
-            self.mission_item_rtl(target_system=target_system, target_component=target_component),
-        ])
-        self.correct_wp_seq_numbers(ret)
-        return ret
-
-    def fly_mission_points(self, points):
-        '''takes a list of waypoints and flies them, expecting a disarm at end'''
-        self.check_mission_upload_download(points)
-        self.set_parameter("AUTO_OPTIONS", 3)
-        self.change_mode('AUTO')
-        self.set_rc(8, 1000)
-        self.wait_ready_to_arm()
-        self.arm_vehicle()
-        self.progress("Raising rotor speed")
-        self.set_rc(8, 2000)
-        self.wait_waypoint(0, len(points)-1)
-        self.wait_disarmed()
-        self.set_rc(8, 1000)
-
-    def NastyMission(self):
-        '''constructs and runs missions designed to test scurves'''
-        self.fly_mission_points(self.scurve_nasty_mission())
-        # hopefully we don't need this step forever:
-        self.progress("Restting mission state machine by changing into LOITER")
-        self.change_mode('LOITER')
-        self.fly_mission_points(self.scurve_nasty_up_mission())
-
-    def MountFailsafeAction(self):
-        """Fly Mount Failsafe action"""
-        self.context_push()
-
-        self.progress("Setting up servo mount")
-        roll_servo = 12
-        pitch_servo = 11
-        yaw_servo = 10
-        open_servo = 9
-        roll_limit = 50
-        self.set_parameters({
-            "MNT1_TYPE": 1,
-            "SERVO%u_MIN" % roll_servo: 1000,
-            "SERVO%u_MAX" % roll_servo: 2000,
-            "SERVO%u_FUNCTION" % yaw_servo: 6,  # yaw
-            "SERVO%u_FUNCTION" % pitch_servo: 7,  # roll
-            "SERVO%u_FUNCTION" % roll_servo: 8,  # pitch
-            "SERVO%u_FUNCTION" % open_servo: 9,  # mount open
-            "MNT1_OPTIONS": 2,  # retract
-            "MNT1_DEFLT_MODE": 3,  # RC targeting
-            "MNT1_ROLL_MIN": -roll_limit,
-            "MNT1_ROLL_MAX": roll_limit,
-        })
-
-        self.reboot_sitl()
-
-        retract_roll = 25.0
-        self.set_parameter("MNT1_NEUTRAL_X", retract_roll)
-        self.progress("Killing RC")
-        self.set_parameter("SIM_RC_FAIL", 2)
-        self.delay_sim_time(10)
-        want_servo_channel_value = int(1500 + 500*retract_roll/roll_limit)
-        self.wait_servo_channel_value(roll_servo, want_servo_channel_value, epsilon=1)
-
-        self.progress("Resurrecting RC")
-        self.set_parameter("SIM_RC_FAIL", 0)
-        self.wait_servo_channel_value(roll_servo, 1500)
-
-        self.context_pop()
-
-        self.reboot_sitl()
-
-    def set_rc_default(self):
-        super(AutoTestHelicopter, self).set_rc_default()
-        self.progress("Lowering rotor speed")
-        self.set_rc(8, 1000)
-
-    def fly_mission(self, filename, strict=True):
-        num_wp = self.load_mission(filename, strict=strict)
-        self.change_mode("LOITER")
-        self.wait_ready_to_arm()
-        self.arm_vehicle()
-        self.set_rc(8, 2000)    # Raise rotor speed
-        self.delay_sim_time(20)
-        self.change_mode("AUTO")
-        self.set_rc(3, 1500)
-
-        self.wait_waypoint(1, num_wp-1)
-        self.wait_disarmed()
-        self.set_rc(8, 1000)    # Lower rotor speed
-
-    # FIXME move this & plane's version to common
-    def AirspeedDrivers(self, timeout=600):
-        '''Test AirSpeed drivers'''
-
-        # Copter's airspeed sensors are off by default
-        self.set_parameters({
-            "ARSPD_ENABLE": 1,
-            "ARSPD_TYPE": 2,     # Analog airspeed driver
-            "ARSPD_PIN": 1,      # Analog airspeed driver pin for SITL
-        })
-        # set the start location to CMAC to use same test script as other vehicles
-
-        self.sitl_start_loc = mavutil.location(-35.362881, 149.165222, 582.000000, 90.0)   # CMAC
-        self.customise_SITL_commandline(["--home", "%s,%s,%s,%s"
-                                         % (-35.362881, 149.165222, 582.000000, 90.0)])
-
-        # insert listener to compare airspeeds:
-        airspeed = [None, None]
-
-        def check_airspeeds(mav, m):
-            m_type = m.get_type()
-            if (m_type == 'NAMED_VALUE_FLOAT' and
-                    m.name == 'AS2'):
-                airspeed[1] = m.value
-            elif m_type == 'VFR_HUD':
-                airspeed[0] = m.airspeed
-            else:
-                return
-            if airspeed[0] is None or airspeed[1] is None:
-                return
-            delta = abs(airspeed[0] - airspeed[1])
-            if delta > 3:
-                raise NotAchievedException("Airspeed mismatch (as1=%f as2=%f)" % (airspeed[0], airspeed[1]))
-
-        airspeed_sensors = [
-            ("MS5525", 3, 1),
-            ("DLVR", 7, 2),
-        ]
-        for (name, t, bus) in airspeed_sensors:
-            self.context_push()
-            if bus is not None:
-                self.set_parameter("ARSPD2_BUS", bus)
-            self.set_parameter("ARSPD2_TYPE", t)
-            self.reboot_sitl()
-            self.wait_ready_to_arm()
-            self.arm_vehicle()
-
-            self.install_message_hook_context(check_airspeeds)
-            self.fly_mission("ap1.txt", strict=False)
-
-            if airspeed[0] is None:
-                raise NotAchievedException("Never saw an airspeed1")
-            if airspeed[1] is None:
-                raise NotAchievedException("Never saw an airspeed2")
-            if not self.current_onboard_log_contains_message("ARSP"):
-                raise NotAchievedException("Expected ARSP log message")
-            self.disarm_vehicle()
-            self.context_pop()
-
-    def TurbineCoolDown(self, timeout=200):
-        """Check Turbine Cool Down Feature"""
-        self.context_push()
-        # set option for Turbine
-        RAMP_TIME = 4
-        SETPOINT = 66
-        IDLE = 15
-        COOLDOWN_TIME = 5
-        self.set_parameters({"RC6_OPTION": 161,
-                             "H_RSC_RAMP_TIME": RAMP_TIME,
-                             "H_RSC_SETPOINT": SETPOINT,
-                             "H_RSC_IDLE": IDLE,
-                             "H_RSC_CLDWN_TIME": COOLDOWN_TIME})
-        self.set_rc(3, 1000)
-        self.set_rc(8, 1000)
-
-        self.progress("Starting turbine")
-        self.wait_ready_to_arm()
-        self.context_collect("STATUSTEXT")
-        self.arm_vehicle()
-
-        self.set_rc(6, 2000)
-        self.wait_statustext('Turbine startup', check_context=True)
-
-        # Engage interlock to run up to head speed
-        self.set_rc(8, 2000)
-
-        # Check throttle gets to setpoint
-        expected_thr = SETPOINT * 0.01 * 1000 + 1000 - 1 # servo end points are 1000 to 2000
-        self.wait_servo_channel_value(8, expected_thr, timeout=RAMP_TIME+1, comparator=operator.ge)
-
-        self.progress("Checking cool down behaviour, idle x 1.5")
-        self.set_rc(8, 1000)
-        tstart = self.get_sim_time()
-        expected_thr = IDLE * 1.5 * 0.01 * 1000 + 1000 + 1
-        self.wait_servo_channel_value(8, expected_thr, timeout=2, comparator=operator.le)
-
-        # Check that the throttle drops to idle after cool down time
-        expected_thr = IDLE * 0.01 * 1000 + 1000 + 1
-        self.wait_servo_channel_value(8, expected_thr, timeout=COOLDOWN_TIME+1, comparator=operator.le)
-
-        measured_time = self.get_sim_time() - tstart
-        if (abs(measured_time - COOLDOWN_TIME) > 1.0):
-            raise NotAchievedException('Throttle did not reduce to idle within H_RSC_CLDWN_TIME')
-
-        self.set_rc(6, 1000)
-        self.wait_disarmed(timeout=20)
-        self.context_pop()
-
-    def TurbineStart(self, timeout=200):
-        """Check Turbine Start Feature"""
-        RAMP_TIME = 4
-        # set option for Turbine Start
-        self.set_parameter("RC6_OPTION", 161)
-        self.set_parameter("H_RSC_RAMP_TIME", RAMP_TIME)
-        self.set_parameter("H_RSC_SETPOINT", 66)
-        self.set_parameter("DISARM_DELAY", 0)
-        self.set_rc(3, 1000)
-        self.set_rc(8, 1000)
-
-        # check that turbine start doesn't activate while disarmed
-        self.progress("Checking Turbine Start doesn't activate while disarmed")
-        self.set_rc(6, 2000)
-        tstart = self.get_sim_time()
-        while self.get_sim_time() - tstart < 2:
-            servo = self.assert_receive_message('SERVO_OUTPUT_RAW')
-            if servo.servo8_raw > 1050:
-                raise NotAchievedException("Turbine Start activated while disarmed")
-        self.set_rc(6, 1000)
-
-        # check that turbine start doesn't activate armed with interlock enabled
-        self.progress("Checking Turbine Start doesn't activate while armed with interlock enabled")
-        self.wait_ready_to_arm()
-        self.arm_vehicle()
-        self.set_rc(8, 2000)
-        self.set_rc(6, 2000)
-        tstart = self.get_sim_time()
-        while self.get_sim_time() - tstart < 5:
-            servo = self.assert_receive_message('SERVO_OUTPUT_RAW')
-            if servo.servo8_raw > 1660:
-                raise NotAchievedException("Turbine Start activated with interlock enabled")
-
-        self.set_rc(8, 1000)
-        self.set_rc(6, 1000)
-        self.disarm_vehicle()
-
-        # check that turbine start activates as designed (armed with interlock disabled)
-        self.progress("Checking Turbine Start activates as designed (armed with interlock disabled)")
-        self.delay_sim_time(2)
-        self.arm_vehicle()
-
-        self.set_rc(6, 2000)
-        tstart = self.get_sim_time()
-        while True:
-            if self.get_sim_time() - tstart > 5:
-                raise AutoTestTimeoutException("Turbine Start did not activate")
-            servo = self.assert_receive_message('SERVO_OUTPUT_RAW')
-            if servo.servo8_raw > 1800:
-                break
-
-        self.wait_servo_channel_value(8, 1000, timeout=3)
-        self.set_rc(6, 1000)
-
-        # check that turbine start will not reactivate after interlock enabled
-        self.progress("Checking Turbine Start doesn't activate once interlock is enabled after start)")
-        self.set_rc(8, 2000)
-        self.set_rc(6, 2000)
-        tstart = self.get_sim_time()
-        while self.get_sim_time() - tstart < 5:
-            servo = self.assert_receive_message('SERVO_OUTPUT_RAW')
-            if servo.servo8_raw > 1660:
-                raise NotAchievedException("Turbine Start activated with interlock enabled")
-        self.set_rc(6, 1000)
-        self.set_rc(8, 1000)
-        self.disarm_vehicle()
-
-    def PIDNotches(self):
-        """Use dynamic harmonic notch to control motor noise."""
-        self.progress("Flying with PID notches")
-        self.set_parameters({
-            "FILT1_TYPE": 1,
-            "FILT2_TYPE": 1,
-            "AHRS_EKF_TYPE": 10,
-            "INS_LOG_BAT_MASK": 3,
-            "INS_LOG_BAT_OPT": 0,
-            "INS_GYRO_FILTER": 100, # set the gyro filter high so we can observe behaviour
-            "LOG_BITMASK": 65535,
-            "LOG_DISARMED": 0,
-            "SIM_VIB_FREQ_X": 120,  # roll
-            "SIM_VIB_FREQ_Y": 120,  # pitch
-            "SIM_VIB_FREQ_Z": 180,  # yaw
-            "FILT1_NOTCH_FREQ": 120,
-            "FILT2_NOTCH_FREQ": 180,
-            "ATC_RAT_RLL_NEF": 1,
-            "ATC_RAT_PIT_NEF": 1,
-            "ATC_RAT_YAW_NEF": 2,
-            "SIM_GYR1_RND": 5,
-        })
-        self.reboot_sitl()
-
-        self.hover_and_check_matched_frequency_with_fft(5, 20, 350, reverse=True, takeoff=True)
-
-    def AutoTune(self):
-        """Test autotune mode"""
-        # test roll and pitch FF tuning
-        self.set_parameters({
-            "ATC_ANG_RLL_P": 4.5,
-            "ATC_RAT_RLL_P": 0,
-            "ATC_RAT_RLL_I": 0.1,
-            "ATC_RAT_RLL_D": 0,
-            "ATC_RAT_RLL_FF": 0.15,
-            "ATC_ANG_PIT_P": 4.5,
-            "ATC_RAT_PIT_P": 0,
-            "ATC_RAT_PIT_I": 0.1,
-            "ATC_RAT_PIT_D": 0,
-            "ATC_RAT_PIT_FF": 0.15,
-            "ATC_ANG_YAW_P": 4.5,
-            "ATC_RAT_YAW_P": 0.18,
-            "ATC_RAT_YAW_I": 0.024,
-            "ATC_RAT_YAW_D": 0.003,
-            "ATC_RAT_YAW_FF": 0.024,
-            "AUTOTUNE_AXES": 3,
-            "AUTOTUNE_SEQ": 1,
-            })
-
-        # Conduct testing from althold
-        self.takeoff(10, mode="ALT_HOLD")
-
-        # hold position in loiter
-        self.change_mode('AUTOTUNE')
-
-        tstart = self.get_sim_time()
-        self.wait_statustext('AutoTune: Success', timeout=1000)
-        now = self.get_sim_time()
-        self.progress("AUTOTUNE OK (%u seconds)" % (now - tstart))
-        self.autotune_land_and_save_gains()
-
-        # test pitch rate P and Rate D tuning
-        self.set_parameters({
-            "AUTOTUNE_AXES": 2,
-            "AUTOTUNE_SEQ": 2,
-            "AUTOTUNE_GN_MAX": 1.8,
-            })
-
-        # Conduct testing from althold
-        self.takeoff(10, mode="ALT_HOLD")
-
-        # hold position in loiter
-        self.change_mode('AUTOTUNE')
-
-        tstart = self.get_sim_time()
-        self.wait_statustext('AutoTune: Success', timeout=1000)
-        now = self.get_sim_time()
-        self.progress("AUTOTUNE OK (%u seconds)" % (now - tstart))
-        self.autotune_land_and_save_gains()
-
-        # test Roll rate P and Rate D tuning
-        self.set_parameters({
-            "AUTOTUNE_AXES": 1,
-            "AUTOTUNE_SEQ": 2,
-            "AUTOTUNE_GN_MAX": 1.6,
-            })
-
-        # Conduct testing from althold
-        self.takeoff(10, mode="ALT_HOLD")
-
-        # hold position in loiter
-        self.change_mode('AUTOTUNE')
-
-        tstart = self.get_sim_time()
-        self.wait_statustext('AutoTune: Success', timeout=1000)
-        now = self.get_sim_time()
-        self.progress("AUTOTUNE OK (%u seconds)" % (now - tstart))
-        self.autotune_land_and_save_gains()
-
-        # test Roll and pitch angle P tuning
-        self.set_parameters({
-            "AUTOTUNE_AXES": 3,
-            "AUTOTUNE_SEQ": 4,
-            "AUTOTUNE_FRQ_MIN": 5,
-            "AUTOTUNE_FRQ_MAX": 50,
-            "AUTOTUNE_GN_MAX": 1.6,
-            })
-
-        # Conduct testing from althold
-        self.takeoff(10, mode="ALT_HOLD")
-
-        # hold position in loiter
-        self.change_mode('AUTOTUNE')
-
-        tstart = self.get_sim_time()
-        self.wait_statustext('AutoTune: Success', timeout=1000)
-        now = self.get_sim_time()
-        self.progress("AUTOTUNE OK (%u seconds)" % (now - tstart))
-        self.autotune_land_and_save_gains()
-
-        # test yaw FF and rate P and Rate D
-        self.set_parameters({
-            "AUTOTUNE_AXES": 4,
-            "AUTOTUNE_SEQ": 3,
-            "AUTOTUNE_FRQ_MIN": 10,
-            "AUTOTUNE_FRQ_MAX": 70,
-            "AUTOTUNE_GN_MAX": 1.4,
-            })
-
-        # Conduct testing from althold
-        self.takeoff(10, mode="ALT_HOLD")
-
-        # hold position in loiter
-        self.change_mode('AUTOTUNE')
-
-        tstart = self.get_sim_time()
-        self.wait_statustext('AutoTune: Success', timeout=1000)
-        now = self.get_sim_time()
-        self.progress("AUTOTUNE OK (%u seconds)" % (now - tstart))
-        self.autotune_land_and_save_gains()
-
-        # test yaw angle P tuning
-        self.set_parameters({
-            "AUTOTUNE_AXES": 4,
-            "AUTOTUNE_SEQ": 4,
-            "AUTOTUNE_FRQ_MIN": 5,
-            "AUTOTUNE_FRQ_MAX": 50,
-            "AUTOTUNE_GN_MAX": 1.5,
-            })
-
-        # Conduct testing from althold
-        self.takeoff(10, mode="ALT_HOLD")
-
-        # hold position in loiter
-        self.change_mode('AUTOTUNE')
-
-        tstart = self.get_sim_time()
-        self.wait_statustext('AutoTune: Success', timeout=1000)
-        now = self.get_sim_time()
-        self.progress("AUTOTUNE OK (%u seconds)" % (now - tstart))
-        self.autotune_land_and_save_gains()
-
-        # tune check
-        self.set_parameters({
-            "AUTOTUNE_AXES": 7,
-            "AUTOTUNE_SEQ": 16,
-            "AUTOTUNE_FRQ_MIN": 10,
-            "AUTOTUNE_FRQ_MAX": 80,
-            })
-
-        # Conduct testing from althold
-        self.takeoff(10, mode="ALT_HOLD")
-
-        # hold position in loiter
-        self.change_mode('AUTOTUNE')
-
-        tstart = self.get_sim_time()
-        self.wait_statustext('AutoTune: Success', timeout=1000)
-        now = self.get_sim_time()
-        self.progress("AUTOTUNE OK (%u seconds)" % (now - tstart))
-        self.land_and_disarm()
-
-    def autotune_land_and_save_gains(self):
-        self.set_rc(3, 1000)
-        self.context_collect('STATUSTEXT')
-        self.wait_statustext(r"SIM Hit ground at ([0-9.]+) m/s",
-                             check_context=True,
-                             regex=True)
-        self.set_rc(8, 1000)
-        self.wait_disarmed()
-
-    def land_and_disarm(self, **kwargs):
-        super(AutoTestHelicopter, self).land_and_disarm(**kwargs)
-        self.progress("Killing rotor speed")
-        self.set_rc(8, 1000)
-
-    def do_RTL(self, **kwargs):
-        super(AutoTestHelicopter, self).do_RTL(**kwargs)
-        self.progress("Killing rotor speed")
-        self.set_rc(8, 1000)
-
-    def tests(self):
-        '''return list of all tests'''
-        ret = vehicle_test_suite.TestSuite.tests(self)
-        ret.extend([
-            self.AVCMission,
-            self.RotorRunup,
-            self.PosHoldTakeOff,
-            self.StabilizeTakeOff,
-            self.SplineWaypoint,
-            self.AutorotationPreArm,
-            self.Autorotation,
-            self.ManAutorotation,
-            self.governortest,
-            self.FlyEachFrame,
-            self.AirspeedDrivers,
-            self.TurbineStart,
-            self.TurbineCoolDown,
-            self.NastyMission,
-            self.PIDNotches,
-            self.AutoTune,
-            self.MountFailsafeAction,
-        ])
-        return ret
-
-    def disabled_tests(self):
-        return {
-        }

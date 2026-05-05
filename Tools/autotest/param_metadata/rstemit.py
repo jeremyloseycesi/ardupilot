@@ -13,6 +13,9 @@ except Exception:
 
 # Emit docs in a RST format
 class RSTEmit(Emit):
+    # Constant for duplicated literal
+    MULTILINE_CELL_VALUE = "CD\nEF"
+    
     def blurb(self):
         return """This is a complete list of the parameters which can be set (e.g. via the MAVLink protocol) to control vehicle behaviour. They are stored in persistent storage on the vehicle.
 
@@ -60,6 +63,9 @@ This list is automatically generated from the latest ardupilot source code, and 
         self.f.close()
 
     def start_libraries(self):
+        # This method is intentionally empty as it serves as a hook for subclasses
+        # or future implementations. The base class Emit may call this method,
+        # but RSTEmit does not require any library initialization.
         pass
 
     def tablify_row(self, rowheading, row, widths, height):
@@ -193,19 +199,107 @@ This list is automatically generated from the latest ardupilot source code, and 
         row.append(self.render_prog_values_field(field_table_info[field], param, field))
         return ''
 
-    def emit(self, g):
-        # make only a single group for SIM_ parameters
-        do_emit_heading = True
+    def _should_emit_heading(self, g):
+        """Determine if heading should be emitted for parameter group."""
         if g.reference.startswith("SIM_"):
             if self.emitted_sitl_heading:
-                do_emit_heading = False
+                return False
             self.emitted_sitl_heading = True
+        return True
+
+    def _get_group_info(self, g):
+        """Get tag and reference for parameter group."""
+        if g.reference.startswith("SIM_"):
             tag = "Simulation Parameters"
             reference = "parameters_sim"
         else:
             tag = '%s Parameters' % self.escape(g.reference)
             reference = "parameters_" + g.reference
+        return tag, reference
 
+    def _format_heading(self, tag, reference):
+        """Format the heading section for a parameter group."""
+        return """
+
+.. _{reference}:
+
+{tag}
+{underline}
+""".format(tag=tag, underline="-" * len(tag), reference=reference)
+
+    def _get_param_tag_and_reference(self, param):
+        """Get tag and reference for a parameter."""
+        param_path = getattr(param, 'path', '')
+        name = param.name.split(':')[-1]
+        tag_param_path = ' (%s)' % param_path if param_path else ''
+        tag = '%s%s: %s' % (self.escape(name), self.escape(tag_param_path), self.escape(param.DisplayName),)
+        tag = tag.strip()
+        
+        reference = param.name.split(":")[-1]
+        if param_path:
+            reference += '__' + param_path
+        
+        return tag, reference
+
+    def _format_param_header(self, tag, reference):
+        """Format the header section for a parameter."""
+        return """
+
+.. _{reference}:
+
+{tag}
+{tag_underline}
+""".format(tag=tag, tag_underline='~' * len(tag), reference=reference)
+
+    def _add_param_notes(self, param):
+        """Add notes for advanced users and reboot requirements."""
+        notes = ""
+        d = param.__dict__
+        
+        if d.get('User', None) == 'Advanced':
+            notes += '\n| *Note: This parameter is for advanced users*'
+        
+        if d.get('RebootRequired', None) == 'True':
+            notes += '\n| *Note: Reboot required after change*'
+        elif 'RebootRequired' in d and d.get('RebootRequired') != 'True':
+            raise Exception("Bad RebootRequired metadata tag value for {} in {}".format(
+                d.get('name'), d.get('real_path')))
+        
+        return notes
+
+    def _process_param_field(self, param, field, field_table_info, row):
+        """Process a single parameter field and add to row."""
+        if field in field_table_info and Emit.prog_values_field.match(param.__dict__[field]):
+            row.append(self.render_prog_values_field(field_table_info[field], param, field))
+        elif field == "Range":
+            (param_min, param_max) = (param.__dict__[field]).split(' ')
+            row.append("%s to %s" % (param_min, param_max,))
+        elif field == 'Units':
+            abbreviated_units = param.__dict__[field]
+            if abbreviated_units != '':
+                units = known_units[abbreviated_units]
+                row.append(cescape(units))
+        else:
+            row.append(cescape(param.__dict__[field]))
+
+    def _build_param_table(self, param, field_table_info):
+        """Build the parameter table with headings and rows."""
+        headings = []
+        row = []
+        excluded_fields = ['name', 'DisplayName', 'Description', 'User', 'SortValues', 'RebootRequired']
+        
+        for field in sorted(param.__dict__.keys()):
+            if not self.should_emit_field(param, field):
+                continue
+            if field not in excluded_fields and field in known_param_fields:
+                headings.append(field)
+                self._process_param_field(param, field, field_table_info, row)
+        
+        if len(row):
+            return "\n\n" + self.tablify([row], headings=headings) + "\n\n"
+        return ""
+
+    def emit(self, g):
         field_table_info = {
             "Values": {
                 "headings": ['Value', 'Meaning'],
@@ -216,79 +310,24 @@ This list is automatically generated from the latest ardupilot source code, and 
         }
 
         ret = ""
+        do_emit_heading = self._should_emit_heading(g)
+        
         if do_emit_heading:
-            ret = """
-
-.. _{reference}:
-
-{tag}
-{underline}
-""".format(tag=tag, underline="-" * len(tag),
-           reference=reference)
+            tag, reference = self._get_group_info(g)
+            ret = self._format_heading(tag, reference)
 
         for param in g.params:
             if not self.should_emit_param(param):
                 continue
             if not hasattr(param, 'DisplayName') or not hasattr(param, 'Description'):
                 continue
-            d = param.__dict__
 
-            # Get param path if defined (i.e. is duplicate parameter)
-            param_path = getattr(param, 'path', '')
-
-            name = param.name.split(':')[-1]
-
-            tag_param_path = ' (%s)' % param_path if param_path else ''
-            tag = '%s%s: %s' % (self.escape(name), self.escape(tag_param_path), self.escape(param.DisplayName),)
-
-            tag = tag.strip()
-            reference = param.name
-            # remove e.g. "ArduPlane:" from start of parameter name:
-            reference = reference.split(":")[-1]
-            if param_path:
-                reference += '__' + param_path
-
-            ret += """
-
-.. _{reference}:
-
-{tag}
-{tag_underline}
-""".format(tag=tag, tag_underline='~' * len(tag), reference=reference)
-
-            if d.get('User', None) == 'Advanced':
-                ret += '\n| *Note: This parameter is for advanced users*'
-            if d.get('RebootRequired', None) == 'True':
-                ret += '\n| *Note: Reboot required after change*'
-            elif 'RebootRequired' in d and d.get('RebootRequired') != 'True':
-                raise Exception("Bad RebootRequired metadata tag value for {} in {}".format(d.get('name'),d.get('real_path')))
+            tag, reference = self._get_param_tag_and_reference(param)
+            ret += self._format_param_header(tag, reference)
+            ret += self._add_param_notes(param)
             ret += "\n\n%s\n" % self.escape(param.Description)
-
-            headings = []
-            row = []
-            for field in sorted(param.__dict__.keys()):
-                if not self.should_emit_field(param, field):
-                    continue
-                if (field not in ['name', 'DisplayName', 'Description', 'User', 'SortValues', 'RebootRequired'] and
-                        field in known_param_fields):
-                    headings.append(field)
-                    if field in field_table_info and Emit.prog_values_field.match(param.__dict__[field]):
-                        ret += self.render_table_headings(ret, row, headings, field_table_info, field, param)
-                    elif field == "Range":
-                        (param_min, param_max) = (param.__dict__[field]).split(' ')
-                        row.append("%s to %s" % (param_min, param_max,))
-                    elif field == 'Units':
-                        abbreviated_units = param.__dict__[field]
-                        if abbreviated_units != '':
-                            # use the known_units dictionary to
-                            # convert the abbreviated unit into a full
-                            # textual one:
-                            units = known_units[abbreviated_units]
-                            row.append(cescape(units))
-                    else:
-                        row.append(cescape(param.__dict__[field]))
-            if len(row):
-                ret += "\n\n" + self.tablify([row], headings=headings) + "\n\n"
+            ret += self._build_param_table(param, field_table_info)
+        
         self.t += ret + "\n"
 
 
@@ -301,13 +340,13 @@ def table_test():
     print(e.tablify([["A", "B"], ["CD\nE", "FG"]]))
 
     print("Test 3")
-    print(e.tablify([["A", "B"], ["CD\nEF", "GH"]], rowheadings=["r1", "row2"]))
+    print(e.tablify([["A", "B"], [RSTEmit.MULTILINE_CELL_VALUE, "GH"]], rowheadings=["r1", "row2"]))
 
     print("Test 4")
-    print(e.tablify([["A", "B"], ["CD\nEF", "GH"]], headings=["c1", "col2"]))
+    print(e.tablify([["A", "B"], [RSTEmit.MULTILINE_CELL_VALUE, "GH"]], headings=["c1", "col2"]))
 
     print("Test 5")
-    print(e.tablify([["A", "B"], ["CD\nEF", "GH"]], headings=["c1", "col2"], rowheadings=["r1", "row2"]))
+    print(e.tablify([["A", "B"], [RSTEmit.MULTILINE_CELL_VALUE, "GH"]], headings=["c1", "col2"], rowheadings=["r1", "row2"]))
 
 
 if __name__ == '__main__':

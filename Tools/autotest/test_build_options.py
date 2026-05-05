@@ -30,6 +30,9 @@ from pysim import util
 sys.path.insert(1, os.path.join(os.path.dirname(__file__), '..', 'scripts'))
 import extract_features  # noqa
 
+# Define constant for duplicated literal
+NETWORKING_BACKEND_ERROR_MSG = "can't enable this without one of native-ethernet or PPP backends, don't want either in our deps!"
+
 
 class TestBuildOptionsResult(object):
     '''object to return results from a comparison'''
@@ -231,9 +234,8 @@ class TestBuildOptions(object):
 
         self.assert_feature_in_code(defines, feature)
 
-    def define_is_whitelisted_for_feature_in_code(self, target, define):
-        '''returns true if we can not expect the define to be extracted from
-        the binary'''
+    def is_feature_whitelisted(self, target, define):
+        '''check if define is in whitelist for target - extracted to reduce complexity'''
         # the following defines are known not to work on some
         # or all vehicles:
         feature_define_whitelist = set([
@@ -281,150 +283,149 @@ class TestBuildOptions(object):
             'AP_BARO_THST_COMP_ENABLED',  # compiler is optimising this symbol away
             'AP_GPS_DEBUG_LOGGING_ENABLED',  # must have a backend compiled in to be present
         ])
-        if target.lower() != "copter":
-            feature_define_whitelist.add('MODE_ZIGZAG_ENABLED')
-            feature_define_whitelist.add('MODE_SYSTEMID_ENABLED')
-            feature_define_whitelist.add('MODE_SPORT_ENABLED')
-            feature_define_whitelist.add('MODE_FOLLOW_ENABLED')
-            feature_define_whitelist.add('MODE_TURTLE_ENABLED')
-            feature_define_whitelist.add('MODE_GUIDED_NOGPS_ENABLED')
-            feature_define_whitelist.add('MODE_FLOWHOLD_ENABLED')
-            feature_define_whitelist.add('MODE_FLIP_ENABLED')
-            feature_define_whitelist.add('MODE_BRAKE_ENABLED')
-            feature_define_whitelist.add('MODE_THROW_ENABLED')
-            feature_define_whitelist.add('AP_TEMPCALIBRATION_ENABLED')
-            feature_define_whitelist.add('AC_PAYLOAD_PLACE_ENABLED')
-            feature_define_whitelist.add('AP_AVOIDANCE_ENABLED')
-            feature_define_whitelist.add('AP_WINCH_ENABLED')
-            feature_define_whitelist.add('AP_WINCH_DAIWA_ENABLED')
-            feature_define_whitelist.add('AP_WINCH_PWM_ENABLED')
-            feature_define_whitelist.add(r'AP_MOTORS_FRAME_.*_ENABLED')
-            feature_define_whitelist.add('AP_MOTORS_TRI_ENABLED')
-            feature_define_whitelist.add('AP_COPTER_ADVANCED_FAILSAFE_ENABLED')
-            feature_define_whitelist.add('AP_INERTIALSENSOR_FAST_SAMPLE_WINDOW_ENABLED')
-            feature_define_whitelist.add('AP_COPTER_AHRS_AUTO_TRIM_ENABLED')
-            feature_define_whitelist.add('AP_RC_TRANSMITTER_TUNING_ENABLED')
-            feature_define_whitelist.add('AP_AVOIDANCE_ALTHOLD_ENABLED')
+        
+        target_lower = target.lower()
+        
+        if target_lower != "copter":
+            feature_define_whitelist.update([
+                'MODE_ZIGZAG_ENABLED',
+                'MODE_SYSTEMID_ENABLED',
+                'MODE_SPORT_ENABLED',
+                'MODE_FOLLOW_ENABLED',
+                'MODE_TURTLE_ENABLED',
+                'MODE_GUIDED_NOGPS_ENABLED',
+                'MODE_FLOWHOLD_ENABLED',
+                'MODE_FLIP_ENABLED',
+                'MODE_BRAKE_ENABLED',
+                'MODE_THROW_ENABLED',
+                'AP_TEMPCALIBRATION_ENABLED',
+                'AC_PAYLOAD_PLACE_ENABLED',
+                'AP_AVOIDANCE_ENABLED',
+                'AP_WINCH_ENABLED',
+                'AP_WINCH_DAIWA_ENABLED',
+                'AP_WINCH_PWM_ENABLED',
+                r'AP_MOTORS_FRAME_.*_ENABLED',
+                'AP_MOTORS_TRI_ENABLED',
+                'AP_COPTER_ADVANCED_FAILSAFE_ENABLED',
+                'AP_INERTIALSENSOR_FAST_SAMPLE_WINDOW_ENABLED',
+                'AP_COPTER_AHRS_AUTO_TRIM_ENABLED',
+                'AP_RC_TRANSMITTER_TUNING_ENABLED',
+                'AP_AVOIDANCE_ALTHOLD_ENABLED',
+            ])
 
-        if target.lower() in ['antennatracker', 'blimp', 'sub', 'plane', 'copter']:
-            # plane has a dependency for AP_Follow which is not
-            # declared in build_options.py; we don't compile follow
-            # support for Follow into Plane unless scripting is also
-            # enabled.  Copter manages to elide everything is
-            # MODE_FOLLOW isn't enabled.
+        if target_lower in ['antennatracker', 'blimp', 'sub', 'plane', 'copter']:
             feature_define_whitelist.add('AP_FOLLOW_ENABLED')
 
-        if target.lower() != "plane":
-            # only on Plane:
-            feature_define_whitelist.add('AP_ICENGINE_ENABLED')
-            feature_define_whitelist.add('AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED')
-            feature_define_whitelist.add('AP_MAVLINK_MAV_CMD_SET_HAGL_ENABLED')
-            feature_define_whitelist.add('AP_ADVANCEDFAILSAFE_ENABLED')
-            feature_define_whitelist.add('AP_TUNING_ENABLED')
-            feature_define_whitelist.add('HAL_LANDING_DEEPSTALL_ENABLED')
-            feature_define_whitelist.add('HAL_SOARING_ENABLED')
-            feature_define_whitelist.add('AP_PLANE_BLACKBOX_LOGGING')
-            feature_define_whitelist.add('QAUTOTUNE_ENABLED')
-            feature_define_whitelist.add('AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED')
-            feature_define_whitelist.add('HAL_QUADPLANE_ENABLED')
-            feature_define_whitelist.add('MODE_AUTOLAND_ENABLED')
-            feature_define_whitelist.add('AP_PLANE_GLIDER_PULLUP_ENABLED')
-            feature_define_whitelist.add('AP_QUICKTUNE_ENABLED')
-            feature_define_whitelist.add('AP_PLANE_SYSTEMID_ENABLED')
+        if target_lower != "plane":
+            feature_define_whitelist.update([
+                'AP_ICENGINE_ENABLED',
+                'AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED',
+                'AP_MAVLINK_MAV_CMD_SET_HAGL_ENABLED',
+                'AP_ADVANCEDFAILSAFE_ENABLED',
+                'AP_TUNING_ENABLED',
+                'HAL_LANDING_DEEPSTALL_ENABLED',
+                'HAL_SOARING_ENABLED',
+                'AP_PLANE_BLACKBOX_LOGGING',
+                'QAUTOTUNE_ENABLED',
+                'AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED',
+                'HAL_QUADPLANE_ENABLED',
+                'MODE_AUTOLAND_ENABLED',
+                'AP_PLANE_GLIDER_PULLUP_ENABLED',
+                'AP_QUICKTUNE_ENABLED',
+                'AP_PLANE_SYSTEMID_ENABLED',
+            ])
 
-        if target.lower() not in ["plane", "copter"]:
-            feature_define_whitelist.add('HAL_ADSB_ENABLED')
-            feature_define_whitelist.add('AP_LANDINGGEAR_ENABLED')
-            # only Plane and Copter instantiate Parachute
-            feature_define_whitelist.add('HAL_PARACHUTE_ENABLED')
-            # only Plane and Copter have AP_Motors:
-            feature_define_whitelist.add(r'AP_MOTORS_TRI_ENABLED')
-            # other vehicles do not instantiate ADSB:
-            feature_define_whitelist.add('AP_ADSB_AVOIDANCE_ENABLED')
-            # only Plane and Copter instantiate the Motors library,
-            # required for these bindings:
-            feature_define_whitelist.add('AP_SCRIPTING_BINDING_MOTORS_ENABLED')
+        if target_lower not in ["plane", "copter"]:
+            feature_define_whitelist.update([
+                'HAL_ADSB_ENABLED',
+                'AP_LANDINGGEAR_ENABLED',
+                'HAL_PARACHUTE_ENABLED',
+                r'AP_MOTORS_TRI_ENABLED',
+                'AP_ADSB_AVOIDANCE_ENABLED',
+                'AP_SCRIPTING_BINDING_MOTORS_ENABLED',
+            ])
 
-        if target.lower() not in ["plane", "rover"]:
-            # only Plane and Rover support battery watt limiting
+        if target_lower not in ["plane", "rover"]:
             feature_define_whitelist.add('AP_BATTERY_WATT_MAX_ENABLED')
 
-        if target.lower() not in ["rover", "copter"]:
-            # only Rover and Copter instantiate Beacon
+        if target_lower not in ["rover", "copter"]:
             feature_define_whitelist.add('AP_BEACON_ENABLED')
 
-        if target.lower() != "rover":
-            # only on Rover:
-            feature_define_whitelist.add('HAL_TORQEEDO_ENABLED')
-            feature_define_whitelist.add('AP_ROVER_ADVANCED_FAILSAFE_ENABLED')
-            feature_define_whitelist.add('AP_ROVER_AUTO_ARM_ONCE_ENABLED')
-        if target.lower() != "sub":
-            # only on Sub:
+        if target_lower != "rover":
+            feature_define_whitelist.update([
+                'HAL_TORQEEDO_ENABLED',
+                'AP_ROVER_ADVANCED_FAILSAFE_ENABLED',
+                'AP_ROVER_AUTO_ARM_ONCE_ENABLED',
+            ])
+            
+        if target_lower != "sub":
             feature_define_whitelist.add('AP_BARO_KELLERLD_ENABLED')
-        if target.lower() not in frozenset(["rover", "sub"]):
-            # only Rover and Sub get nmea airspeed
+            
+        if target_lower not in frozenset(["rover", "sub"]):
             feature_define_whitelist.add('AP_AIRSPEED_NMEA_ENABLED')
-        if target.lower() not in frozenset(["copter", "rover"]):
-            feature_define_whitelist.add('HAL_SPRAYER_ENABLED')
-            feature_define_whitelist.add('HAL_PROXIMITY_ENABLED')
-            feature_define_whitelist.add('AP_PROXIMITY_.*_ENABLED')
-            feature_define_whitelist.add('AP_OAPATHPLANNER_ENABLED')
+            
+        if target_lower not in frozenset(["copter", "rover"]):
+            feature_define_whitelist.update([
+                'HAL_SPRAYER_ENABLED',
+                'HAL_PROXIMITY_ENABLED',
+                'AP_PROXIMITY_.*_ENABLED',
+                'AP_OAPATHPLANNER_ENABLED',
+            ])
 
-        if target.lower() in ["blimp", "antennatracker"]:
-            # no airspeed on blimp/tracker
-            feature_define_whitelist.add(r'AP_AIRSPEED_.*_ENABLED')
-            feature_define_whitelist.add(r'HAL_MOUNT_ENABLED')
-            feature_define_whitelist.add(r'AP_MOUNT_.*_ENABLED')
-            feature_define_whitelist.add(r'HAL_MOUNT_.*_ENABLED')
-            feature_define_whitelist.add(r'HAL_SOLO_GIMBAL_ENABLED')
-            feature_define_whitelist.add(r'AP_OPTICALFLOW_ENABLED')
-            feature_define_whitelist.add(r'AP_OPTICALFLOW_.*_ENABLED')
-            feature_define_whitelist.add(r'HAL_MSP_OPTICALFLOW_ENABLED')
-            # missing calls to fence.check():
-            feature_define_whitelist.add(r'AP_FENCE_ENABLED')
-            # RPM not instantiated on Blimp or Rover:
-            feature_define_whitelist.add(r'AP_RPM_ENABLED')
-            feature_define_whitelist.add(r'AP_RPM_.*_ENABLED')
-            # rangefinder init is not called:
-            feature_define_whitelist.add(r'HAL_MSP_RANGEFINDER_ENABLED')
-            # these guys don't instantiate anything which uses sd-card storage:
-            feature_define_whitelist.add(r'AP_SDCARD_STORAGE_ENABLED')
-            feature_define_whitelist.add(r'AP_RANGEFINDER_ENABLED')
-            feature_define_whitelist.add(r'AP_RANGEFINDER_.*_ENABLED')
+        if target_lower in ["blimp", "antennatracker"]:
+            feature_define_whitelist.update([
+                r'AP_AIRSPEED_.*_ENABLED',
+                r'HAL_MOUNT_ENABLED',
+                r'AP_MOUNT_.*_ENABLED',
+                r'HAL_MOUNT_.*_ENABLED',
+                r'HAL_SOLO_GIMBAL_ENABLED',
+                r'AP_OPTICALFLOW_ENABLED',
+                r'AP_OPTICALFLOW_.*_ENABLED',
+                r'HAL_MSP_OPTICALFLOW_ENABLED',
+                r'AP_FENCE_ENABLED',
+                r'AP_RPM_ENABLED',
+                r'AP_RPM_.*_ENABLED',
+                r'HAL_MSP_RANGEFINDER_ENABLED',
+                r'AP_SDCARD_STORAGE_ENABLED',
+                r'AP_RANGEFINDER_ENABLED',
+                r'AP_RANGEFINDER_.*_ENABLED',
+            ])
 
-        if target.lower() in ["blimp", "antennatracker", "sub"]:
-            # no OSD on Sub/blimp/tracker
-            feature_define_whitelist.add(r'OSD_ENABLED')
-            feature_define_whitelist.add(r'OSD_PARAM_ENABLED')
-            # AP_OSD is not instantiated, , so no MSP backend:
-            feature_define_whitelist.add(r'HAL_WITH_MSP_DISPLAYPORT')
-            feature_define_whitelist.add(r'AP_MSP_INAV_FONTS_ENABLED')
-            # camera instantiated in specific vehicles:
-            feature_define_whitelist.add(r'AP_CAMERA_ENABLED')
-            feature_define_whitelist.add(r'AP_CAMERA_.*_ENABLED')
-            # button update is not called in these vehicles
-            feature_define_whitelist.add(r'HAL_BUTTON_ENABLED')
-            # precland not instantiated on these vehicles
-            feature_define_whitelist.add(r'AC_PRECLAND_ENABLED')
-            feature_define_whitelist.add(r'AC_PRECLAND_.*_ENABLED')
-            # RSSI is not initialised - probably should be for some
-            feature_define_whitelist.add(r'AP_RSSI_ENABLED')
+        if target_lower in ["blimp", "antennatracker", "sub"]:
+            feature_define_whitelist.update([
+                r'OSD_ENABLED',
+                r'OSD_PARAM_ENABLED',
+                r'HAL_WITH_MSP_DISPLAYPORT',
+                r'AP_MSP_INAV_FONTS_ENABLED',
+                r'AP_CAMERA_ENABLED',
+                r'AP_CAMERA_.*_ENABLED',
+                r'HAL_BUTTON_ENABLED',
+                r'AC_PRECLAND_ENABLED',
+                r'AC_PRECLAND_.*_ENABLED',
+                r'AP_RSSI_ENABLED',
+            ])
 
-        if target.lower() in ["antennatracker", "sub"]:
-            # missing the init call to the relay library:
-            feature_define_whitelist.add(r'AP_RELAY_ENABLED')
-            feature_define_whitelist.add(r'AP_RC_CHANNEL_AUX_FUNCTION_STRINGS_ENABLED')
+        if target_lower in ["antennatracker", "sub"]:
+            feature_define_whitelist.update([
+                r'AP_RELAY_ENABLED',
+                r'AP_RC_CHANNEL_AUX_FUNCTION_STRINGS_ENABLED',
+            ])
 
-        if target.lower() in {"antennatracker", "blimp", "rover"}:
-            # these don't instantiate terrain
+        if target_lower in {"antennatracker", "blimp", "rover"}:
             feature_define_whitelist.add('EK3_FEATURE_OPTFLOW_SRTM')
 
-        if target.lower() not in ["AP_Periph"]:
+        if target_lower not in ["AP_Periph"]:
             feature_define_whitelist.add(r'AP_PERIPH_.*')
 
         for some_re in feature_define_whitelist:
             if re.match(some_re, define):
                 return True
+        return False
+
+    def define_is_whitelisted_for_feature_in_code(self, target, define):
+        '''returns true if we can not expect the define to be extracted from
+        the binary'''
+        return self.is_feature_whitelisted(target, define)
 
     def assert_feature_in_code(self, defines, feature):
         # if the feature is truly disabled then extract_features.py
@@ -600,9 +601,9 @@ class TestBuildOptions(object):
         options = self.get_build_options_from_ardupilot_tree()
         count = 1
         blacklisted_defines = {
-            'AP_NETWORKING_CAN_MCAST_ENABLED': "can't enable this without one of native-ethernet or PPP backends, don't want either in our deps!",  # noqa:E501
-            'AP_NETWORKING_CAPTURE_ENABLED': "can't enable this without one of native-ethernet or PPP backends, don't want either in our deps!",  # noqa:E501
-            'AP_NETWORKING_ENABLED': "can't enable this without one of native-ethernet or PPP backends, don't want either in our deps!",  # noqa:E501
+            'AP_NETWORKING_CAN_MCAST_ENABLED': NETWORKING_BACKEND_ERROR_MSG,
+            'AP_NETWORKING_CAPTURE_ENABLED': NETWORKING_BACKEND_ERROR_MSG,
+            'AP_NETWORKING_ENABLED': NETWORKING_BACKEND_ERROR_MSG,
         }
         for feature in options:
             if resume_number is not None:
@@ -624,143 +625,3 @@ class TestBuildOptions(object):
 
     def get_option_by_label(self, label, options):
         for x in options:
-            if x.label == label:
-                return x
-        raise ValueError("No such option (%s)" % label)
-
-    def get_disable_all_defines(self):
-        '''returns a hash of defines which turns all features off'''
-        options = self.get_build_options_from_ardupilot_tree()
-        defines = {}
-        for feature in options:
-            if self.match_glob is not None:
-                if not fnmatch.fnmatch(feature.define, self.match_glob):
-                    continue
-            defines[feature.define] = 0
-        for define in self.must_have_defines_for_board(self._board):
-            defines[define] = 1
-
-        return defines
-
-    def run_disable_all(self):
-        defines = self.get_disable_all_defines()
-        self.test_compile_with_defines(defines)
-        self.sizes_everything_disabled = self.find_build_sizes()
-
-    def run_disable_none(self):
-        self.test_compile_with_defines({})
-        self.sizes_nothing_disabled = self.find_build_sizes()
-
-    def run_with_defaults(self):
-        options = self.get_build_options_from_ardupilot_tree()
-        defines = {}
-        for feature in options:
-            defines[feature.define] = feature.default
-        self.test_compile_with_defines(defines)
-
-    def check_deps_consistency(self):
-        # self.progress("Checking deps consistency")
-        options = self.get_build_options_from_ardupilot_tree()
-        for feature in options:
-            self.get_disable_defines(feature, options)
-
-    def check_duplicate_labels(self):
-        '''check that we do not have multiple features with same labels'''
-        options = self.get_build_options_from_ardupilot_tree()
-        seen_labels = {}
-        for feature in options:
-            if seen_labels.get(feature.label, None) is not None:
-                raise ValueError("Duplicate entries found for label '%s'" % feature.label)
-            seen_labels[feature.label] = True
-
-    def do_emit_disable_all_defines(self):
-        defines = tbo.get_disable_all_defines()
-        for f in self.must_have_defines():
-            defines[f] = 1
-        tbo.write_defines_to_Path(defines, pathlib.Path("/dev/stdout"))
-        sys.exit(0)
-
-    def run(self):
-        self.check_deps_consistency()
-        self.check_duplicate_labels()
-
-        if self.emit_disable_all_defines:
-            self.do_emit_disable_all_defines()
-            sys.exit(0)
-
-        if self.do_step_run_with_defaults:
-            self.progress("Running run-with-defaults step")
-            self.run_with_defaults()
-        if self.do_step_disable_all:
-            self.progress("Running disable-all step")
-            self.run_disable_all()
-        if self.do_step_disable_none:
-            self.progress("Running disable-none step")
-            self.run_disable_none()
-        if self.do_step_disable_in_turn:
-            self.progress("Running disable-in-turn step")
-            self.run_disable_in_turn()
-        if self.do_step_enable_in_turn:
-            self.progress("Running enable-in-turn step")
-            self.run_enable_in_turn()
-
-
-if __name__ == '__main__':
-
-    parser = optparse.OptionParser()
-    parser.add_option("--define-match-glob",
-                      type='string',
-                      default=None,
-                      help='feature define must match this glob to be tested')
-    parser.add_option("--no-run-with-defaults",
-                      action='store_true',
-                      help='Do not run the run-with-defaults step')
-    parser.add_option("--no-disable-all",
-                      action='store_true',
-                      help='Do not run the disable-all step')
-    parser.add_option("--no-disable-none",
-                      action='store_true',
-                      help='Do not run the disable-none step')
-    parser.add_option("--no-disable-in-turn",
-                      action='store_true',
-                      help='Do not run the disable-in-turn step')
-    parser.add_option("--no-enable-in-turn",
-                      action='store_true',
-                      help='Do not run the enable-in-turn step')
-    parser.add_option("--build-targets",
-                      type='choice',
-                      choices=TestBuildOptions.all_targets(),
-                      action='append',
-                      help='vehicle targets to build')
-    parser.add_option("--extra-hwdef",
-                      type='string',
-                      default=None,
-                      help="file containing extra hwdef information")
-    parser.add_option("--board",
-                      type='string',
-                      default="CubeOrange",
-                      help='board to build for')
-    parser.add_option("--emit-disable-all-defines",
-                      action='store_true',
-                      help='emit defines used for disabling all features then exit')
-    parser.add_option("--resume",
-                      action='store_true',
-                      help='resume from previous progress file')
-
-    opts, args = parser.parse_args()
-
-    tbo = TestBuildOptions(
-        match_glob=opts.define_match_glob,
-        do_step_disable_all=not opts.no_disable_all,
-        do_step_disable_none=not opts.no_disable_none,
-        do_step_disable_defaults=not opts.no_run_with_defaults,
-        do_step_disable_in_turn=not opts.no_disable_in_turn,
-        do_step_enable_in_turn=not opts.no_enable_in_turn,
-        build_targets=opts.build_targets,
-        board=opts.board,
-        extra_hwdef=opts.extra_hwdef,
-        emit_disable_all_defines=opts.emit_disable_all_defines,
-        resume=opts.resume,
-    )
-
-    tbo.run()

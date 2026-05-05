@@ -125,24 +125,17 @@ def write_footer(h):
 ''')
 
 
-def write_table(h, build_type):
-    '''write table for one build type'''
-    boards = []
-
-    for build in builds:
-        boards.extend(firmware_list(os.path.join(args.basedir, build, build_type)))
-
-    max_mtime = 0
-    for apjinfo in boards:
-        if apjinfo.mtime > max_mtime:
-            max_mtime = apjinfo.mtime
-
+def assign_warnings(boards, max_mtime, build_type):
+    '''assign warning levels to boards based on flash_free and mtime'''
     for apjinfo in boards:
         if apjinfo.flash_free < warning_flash_free and not apjinfo.flash_free == -1:
             apjinfo.warning = 1
         if int(apjinfo.mtime) < int(max_mtime)-warning_build_days*86400 and build_type == "latest":
             apjinfo.warning = 2
 
+
+def sort_boards_by_warning(boards):
+    '''sort boards by warning level and within each warning level'''
     boards.sort(key=lambda board: board.warning, reverse=True)
 
     try:
@@ -156,6 +149,22 @@ def write_table(h, build_type):
         boards[min(idxs2):max(idxs2)] = sorted(boards[min(idxs2):max(idxs2)], key=lambda board: board.mtime)
     except ValueError:
         pass
+
+
+def write_table(h, build_type):
+    '''write table for one build type'''
+    boards = []
+
+    for build in builds:
+        boards.extend(firmware_list(os.path.join(args.basedir, build, build_type)))
+
+    max_mtime = 0
+    for apjinfo in boards:
+        if apjinfo.mtime > max_mtime:
+            max_mtime = apjinfo.mtime
+
+    assign_warnings(boards, max_mtime, build_type)
+    sort_boards_by_warning(boards)
 
     h.write('''
 <h3 id='%s'>%s builds</h3>

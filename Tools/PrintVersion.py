@@ -17,12 +17,14 @@ parser = OptionParser("print_version.py [options] ArduCopter|ArduPlane|Rover|Ant
 
 (opts, args) = parser.parse_args()
 
+VERSION_HEADER_FILE = "version.h"
+
 includefiles = {
-    "ArduCopter": "version.h",
-    "ArduPlane": "version.h",
-    "Rover": "version.h",
-    "AntennaTracker": "version.h",
-    "ArduSub": "version.h",
+    "ArduCopter": VERSION_HEADER_FILE,
+    "ArduPlane": VERSION_HEADER_FILE,
+    "Rover": VERSION_HEADER_FILE,
+    "AntennaTracker": VERSION_HEADER_FILE,
+    "ArduSub": VERSION_HEADER_FILE,
 }
 
 if len(args) > 0:

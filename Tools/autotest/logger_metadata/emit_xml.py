@@ -24,50 +24,67 @@ class XMLEmitter(emitter.Emitter):
     def emit(self, doccos, enumerations):
         self.start()
         for docco in doccos:
-            xml_logformat = etree.SubElement(self.loggermessagefile, 'logformat', name=docco.name)
-            if docco.url is not None:
-                xml_url = etree.SubElement(xml_logformat, 'url')
-                xml_url.text = docco.url
-            if docco.description is not None:
-                xml_description = etree.SubElement(xml_logformat, 'description')
-                xml_description.text = docco.description
-
-            xml_fields = etree.SubElement(xml_logformat, 'fields')
-            for f in docco.fields_order:
-                units = docco.fields[f]['units'] if "units" in docco.fields[f] else ""
-                fmt = docco.fields[f]['fmt'] if "fmt" in docco.fields[f] else ""
-                xml_field = etree.SubElement(xml_fields, 'field', name=f, units=units, type=fmt)
-                if "description" in docco.fields[f]:
-                    xml_description2 = etree.SubElement(xml_field, 'description')
-                    xml_description2.text = docco.fields[f]["description"]
-                # Check for enum/bitfield
-                fieldnamething = None
-                if "bitmaskenum" in docco.fields[f]:
-                    fieldnamething = "bitmaskenum"
-                    xmlenumtag = "bitmask"
-                    xmlentrytag = "bit"
-                elif "valueenum" in docco.fields[f]:
-                    fieldnamething = "valueenum"
-                    xmlenumtag = "enum"
-                    xmlentrytag = "element"
-                # If an enum/bitmask is defined, include this in the XML
-                if fieldnamething is not None:
-                    enum_name = docco.fields[f][fieldnamething]
-                    if enum_name not in enumerations:
-                        raise Exception("Unknown enum (%s) (have %s)" %
-                                        (enum_name, "\n".join(sorted(enumerations.keys()))))
-                    enum = enumerations[enum_name]
-                    xml_enum = etree.SubElement(xml_field, xmlenumtag, name=enum_name)
-                    for entry in enum.entries:
-                        xml_enum_entry = etree.SubElement(xml_enum, xmlentrytag, name=entry.name)
-                        xml_enum_entry_value = etree.SubElement(xml_enum_entry, 'value')
-                        xml_enum_entry_value.text = str(entry.value)
-                        if entry.comment is not None:
-                            xml_enum_entry_comment = etree.SubElement(xml_enum_entry, 'description')
-                            xml_enum_entry_comment.text = entry.comment
-            if xml_fields.text is None and not len(xml_fields):
-                xml_fields.text = '\n'  # add </param> on next line in case of empty element.
+            self._emit_logformat(docco, enumerations)
         self.stop()
+
+    def _emit_logformat(self, docco, enumerations):
+        xml_logformat = etree.SubElement(self.loggermessagefile, 'logformat', name=docco.name)
+        self._add_url_and_description(xml_logformat, docco)
+        xml_fields = etree.SubElement(xml_logformat, 'fields')
+        
+        for f in docco.fields_order:
+            self._emit_field(xml_fields, f, docco.fields[f], enumerations)
+        
+        if xml_fields.text is None and not len(xml_fields):
+            xml_fields.text = '\n'  # add </param> on next line in case of empty element.
+
+    def _add_url_and_description(self, parent, docco):
+        if docco.url is not None:
+            xml_url = etree.SubElement(parent, 'url')
+            xml_url.text = docco.url
+        if docco.description is not None:
+            xml_description = etree.SubElement(parent, 'description')
+            xml_description.text = docco.description
+
+    def _emit_field(self, xml_fields, field_name, field_data, enumerations):
+        units = field_data.get('units', '')
+        fmt = field_data.get('fmt', '')
+        xml_field = etree.SubElement(xml_fields, 'field', name=field_name, units=units, type=fmt)
+        
+        if "description" in field_data:
+            xml_description = etree.SubElement(xml_field, 'description')
+            xml_description.text = field_data["description"]
+        
+        self._add_enum_or_bitmask(xml_field, field_data, enumerations)
+
+    def _add_enum_or_bitmask(self, xml_field, field_data, enumerations):
+        fieldnamething, xmlenumtag, xmlentrytag = self._get_enum_type(field_data)
+        
+        if fieldnamething is not None:
+            enum_name = field_data[fieldnamething]
+            if enum_name not in enumerations:
+                raise Exception("Unknown enum (%s) (have %s)" %
+                                (enum_name, "\n".join(sorted(enumerations.keys()))))
+            enum = enumerations[enum_name]
+            xml_enum = etree.SubElement(xml_field, xmlenumtag, name=enum_name)
+            
+            for entry in enum.entries:
+                self._emit_enum_entry(xml_enum, xmlentrytag, entry)
+
+    def _get_enum_type(self, field_data):
+        if "bitmaskenum" in field_data:
+            return "bitmaskenum", "bitmask", "bit"
+        elif "valueenum" in field_data:
+            return "valueenum", "enum", "element"
+        return None, None, None
+
+    def _emit_enum_entry(self, xml_enum, xmlentrytag, entry):
+        xml_enum_entry = etree.SubElement(xml_enum, xmlentrytag, name=entry.name)
+        xml_enum_entry_value = etree.SubElement(xml_enum_entry, 'value')
+        xml_enum_entry_value.text = str(entry.value)
+        if entry.comment is not None:
+            xml_enum_entry_comment = etree.SubElement(xml_enum_entry, 'description')
+            xml_enum_entry_comment.text = entry.comment
 
     def stop(self):
         # etree.indent(self.loggermessagefile)  # not available on thor, Ubuntu 16.04

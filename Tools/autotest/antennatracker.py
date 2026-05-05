@@ -55,6 +55,37 @@ class AutoTestTracker(vehicle_test_suite.TestSuite):
     def sysid_thismav(self):
         return 2
 
+    def _send_attitude_target(self, desyaw, despitch, target_system, target_component):
+        '''Send attitude target command'''
+        type_mask = (
+            1 << 0 | # ignore roll rate
+            1 << 6 # ignore throttle
+        )
+        self.mav.mav.set_attitude_target_send(
+            0, # time_boot_ms
+            target_system, # target sysid
+            target_component, # target compid
+            type_mask, # bitmask of things to ignore
+            mavextra.euler_to_quat([0,
+                                    math.radians(despitch),
+                                    math.radians(desyaw)]), # att
+            0, # yaw rate (rad/s)
+            0, # pitch rate
+            0, # yaw rate
+            0) # thrust, 0 to 1, translated to a climb/descent rate
+
+    def _check_attitude_achieved(self, m, desyaw, despitch, tolerance):
+        '''Check if desired attitude is achieved'''
+        yaw_ok = abs(math.degrees(m.yaw) - desyaw) < tolerance
+        pitch_ok = abs(math.degrees(m.pitch) - despitch) < tolerance
+        return yaw_ok and pitch_ok
+
+    def _log_attitude_progress(self, m, desyaw, despitch):
+        '''Log current attitude progress'''
+        self.progress("yaw=%f desyaw=%f pitch=%f despitch=%f" %
+                      (math.degrees(m.yaw), desyaw,
+                       math.degrees(m.pitch), despitch))
+
     def achieve_attitude(self, desyaw, despitch, tolerance=1, target_system=2, target_component=1):
         '''use set_attitude_target to achieve desyaw / despitch'''
         tstart = self.get_sim_time()
@@ -67,31 +98,12 @@ class AutoTestTracker(vehicle_test_suite.TestSuite):
                 raise NotAchievedException("Did not achieve attitude")
             if now - last_attitude_target_sent > 0.5:
                 last_attitude_target_sent = now
-                type_mask = (
-                    1 << 0 | # ignore roll rate
-                    1 << 6 # ignore throttle
-                )
-                self.mav.mav.set_attitude_target_send(
-                    0, # time_boot_ms
-                    target_system, # target sysid
-                    target_component, # target compid
-                    type_mask, # bitmask of things to ignore
-                    mavextra.euler_to_quat([0,
-                                            math.radians(despitch),
-                                            math.radians(desyaw)]), # att
-                    0, # yaw rate (rad/s)
-                    0, # pitch rate
-                    0, # yaw rate
-                    0) # thrust, 0 to 1, translated to a climb/descent rate
+                self._send_attitude_target(desyaw, despitch, target_system, target_component)
             m = self.assert_receive_message('ATTITUDE', timeout=2)
             if now - last_debug > 1:
                 last_debug = now
-                self.progress("yaw=%f desyaw=%f pitch=%f despitch=%f" %
-                              (math.degrees(m.yaw), desyaw,
-                               math.degrees(m.pitch), despitch))
-            yaw_ok = abs(math.degrees(m.yaw) - desyaw) < tolerance
-            pitch_ok = abs(math.degrees(m.pitch) - despitch) < tolerance
-            if yaw_ok and pitch_ok:
+                self._log_attitude_progress(m, desyaw, despitch)
+            if self._check_attitude_achieved(m, desyaw, despitch, tolerance):
                 self.progress("Achieved attitude")
                 break
 

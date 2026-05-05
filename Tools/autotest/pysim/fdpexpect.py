@@ -56,7 +56,7 @@ class fdspawn(spawn):
         if self.child_fd == -1:
             return
         if self.own_fd:
-            self.close(self)
+            self.close()
         else:
             self.flush()
             os.close(self.child_fd)
@@ -73,7 +73,7 @@ class fdspawn(spawn):
         try:
             os.fstat(self.child_fd)
             return True
-        except:
+        except OSError:
             return False
 
     def terminate(self, force=False):

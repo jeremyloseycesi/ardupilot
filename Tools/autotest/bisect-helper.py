@@ -66,6 +66,9 @@ import sys
 import time
 import traceback
 
+# Constants
+WAF_EXECUTABLE = "./waf"
+
 
 def get_exception_stacktrace(e):
     ret = "%s\n" % e
@@ -146,14 +149,14 @@ class Bisect(object):
 
     def build(self):
         '''run ArduCopter build.  May exit with skip or fail'''
-        self.run_program("WAF-clean", ["./waf", "clean"])
-        cmd_configure = ["./waf", "configure"]
+        self.run_program("WAF-clean", [WAF_EXECUTABLE, "clean"])
+        cmd_configure = [WAF_EXECUTABLE, "configure"]
         pieces = [shlex.split(x)
                   for x in self.opts.waf_configure_args]
         for piece in pieces:
             cmd_configure.extend(piece)
         self.run_program("WAF-configure", cmd_configure)
-        cmd_build = ["./waf", "build"]
+        cmd_build = [WAF_EXECUTABLE, "build"]
         pieces = [shlex.split(x)
                   for x in self.opts.waf_build_args]
         for piece in pieces:
@@ -161,16 +164,18 @@ class Bisect(object):
         try:
             self.run_program("WAF-build", cmd_build)
         except subprocess.CalledProcessError:
-            # well, it definitely failed....
-            if self.opts.build_failure_string is not None:
-                if self.opts.build_failure_string in self.program_output:
-                    self.progress("Found relevant build failure")
-                    self.exit_fail()
-                # it failed, but not for the reason we're looking
-                # for...
-                self.exit_skip()
-            else:
+            self._handle_build_failure()
+
+    def _handle_build_failure(self):
+        '''Handle build failure based on configuration'''
+        if self.opts.build_failure_string is not None:
+            if self.opts.build_failure_string in self.program_output:
+                self.progress("Found relevant build failure")
                 self.exit_fail()
+            # it failed, but not for the reason we're looking for...
+            self.exit_skip()
+        else:
+            self.exit_fail()
 
     def update_submodules(self):
         try:
@@ -214,25 +219,22 @@ class BisectCITest(Bisect):
         x = self.program_output
         return x.strip()
 
-    def run(self):
-
-        current_hash = self.get_current_hash()
-
+    def _setup_debug_dir(self):
+        '''Setup debug directory for test output'''
         self.debug_dir = os.path.join("/tmp", "bisect-debug")
         if not os.path.exists(self.debug_dir):
             os.mkdir(self.debug_dir)
 
-        if self.opts.autotest_branch is None:
-            raise ValueError("expected autotest branch")
-
-        self.update_submodules()
-
+    def _checkout_autotest_branch(self):
+        '''Checkout autotest directory from specified branch'''
         try:
             self.run_program("Check autotest directory out from master",
                              ["git", "checkout", self.opts.autotest_branch, "Tools/autotest"])
         except subprocess.CalledProcessError:
             self.exit_abort()
 
+    def _build_vehicle(self):
+        '''Build the vehicle for testing'''
         self.progress("Build")
         cmd = [self.autotest_script()]
         if self.opts.autotest_valgrind:
@@ -246,11 +248,39 @@ class BisectCITest(Bisect):
             self.git_reset()
             self.exit_skip()
 
+    def _prepare_test_command(self):
+        '''Prepare the test command to run'''
         cmd = [self.autotest_script()]
         if self.opts.autotest_valgrind:
             cmd.append("--valgrind")
         cmd.append("test.%s.%s" % (self.opts.autotest_vehicle, self.opts.autotest_test))
+        return cmd
 
+    def _should_ignore_failure(self):
+        '''Check if failure should be ignored based on ignore strings'''
+        for ignore_string in self.opts.autotest_failure_ignore_string:
+            if ignore_string in self.program_output:
+                self.progress("Found ignore string (%s) in program output" % ignore_string)
+                return True
+        return False
+
+    def _check_failure_requirement(self):
+        '''Check if failure matches required string'''
+        if self.opts.autotest_failure_require_string is not None:
+            if self.opts.autotest_failure_require_string not in self.program_output:
+                self.progress("Did not find test failure string (%s); skipping" %
+                              self.opts.autotest_failure_require_string)
+                return False
+        return True
+
+    def _save_test_output(self, current_hash, run_number):
+        '''Save test output to debug directory'''
+        output_file = os.path.join(self.debug_dir, "run-%s-%u.txt" % (current_hash, run_number))
+        with open(output_file, "w") as f:
+            f.write(self.program_output)
+
+    def _run_test_passes(self, cmd, current_hash):
+        '''Run test multiple times and determine exit code'''
         code = self.exit_pass_code()
         for i in range(0, self.opts.autotest_test_passes):
             ignore = False
@@ -259,23 +289,14 @@ class BisectCITest(Bisect):
                     "Run autotest (%u/%u)" % (i+1, self.opts.autotest_test_passes),
                     cmd)
             except subprocess.CalledProcessError:
-                for ignore_string in self.opts.autotest_failure_ignore_string:
-                    if ignore_string in self.program_output:
-                        self.progress("Found ignore string (%s) in program output" % ignore_string)
-                        ignore = True
-                if not ignore and self.opts.autotest_failure_require_string is not None:
-                    if self.opts.autotest_failure_require_string not in self.program_output:
-                        # it failed, but not for the reason we're looking
-                        # for...
-                        self.progress("Did not find test failure string (%s); skipping" %
-                                      self.opts.autotest_failure_require_string)
-                        code = self.exit_skip_code()
-                        break
+                ignore = self._should_ignore_failure()
+                if not ignore and not self._check_failure_requirement():
+                    code = self.exit_skip_code()
+                    break
                 if not ignore:
                     code = self.exit_fail_code()
 
-            with open(os.path.join(self.debug_dir, "run-%s-%u.txt" % (current_hash, i+1)), "w") as f:
-                f.write(self.program_output)
+            self._save_test_output(current_hash, i+1)
 
             if code == self.exit_fail_code():
                 with open("/tmp/fail-counts", "a") as f:
@@ -285,11 +306,24 @@ class BisectCITest(Bisect):
                 continue
             if code != self.exit_pass_code():
                 break
+        return code
+
+    def run(self):
+        current_hash = self.get_current_hash()
+        self._setup_debug_dir()
+
+        if self.opts.autotest_branch is None:
+            raise ValueError("expected autotest branch")
+
+        self.update_submodules()
+        self._checkout_autotest_branch()
+        self._build_vehicle()
+
+        cmd = self._prepare_test_command()
+        code = self._run_test_passes(cmd, current_hash)
 
         self.git_reset()
-
         self.progress("Exit code is %u" % code)
-
         sys.exit(code)
 
 

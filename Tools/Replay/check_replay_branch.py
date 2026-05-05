@@ -47,33 +47,53 @@ class CheckReplayBranch(object):
         if self.repo.is_dirty():
             raise ValueError("Tree is dirty")
 
-    def is_replayable_log(self, logfile_path):
-        '''returns true if an XKF1 or NKF1 message appears in first 5000
-        messages'''
-        dfreader =  DFReader.DFReader_binary(logfile_path, zero_time_base=True);
-        seen_log_replay = False
-        seen_log_disarmed = False
+    def _check_log_replay_param(self, dfreader):
+        '''Check for LOG_REPLAY parameter set to 1'''
         while True:
             m = dfreader.recv_match(type='PARM')
             if m is None:
-                if not seen_log_replay:
-                    return False
-                if not seen_log_disarmed:
-                    return False
+                return False
+            if m.Name == "LOG_REPLAY":
+                return m.Value == 1
+        return False
+
+    def _check_log_disarmed_param(self, dfreader):
+        '''Check for LOG_DISARMED parameter set to 1'''
+        while True:
+            m = dfreader.recv_match(type='PARM')
+            if m is None:
+                return False
+            if m.Name == "LOG_DISARMED":
+                return m.Value == 1
+        return False
+
+    def is_replayable_log(self, logfile_path):
+        '''returns true if LOG_REPLAY and LOG_DISARMED parameters are set correctly'''
+        dfreader = DFReader.DFReader_binary(logfile_path, zero_time_base=True)
+        
+        seen_log_replay = False
+        seen_log_disarmed = False
+        
+        while True:
+            m = dfreader.recv_match(type='PARM')
+            if m is None:
                 break
+            
             if m.Name == "LOG_REPLAY":
                 if seen_log_replay:
                     return False
                 if m.Value != 1:
                     return False
                 seen_log_replay = True
+            
             if m.Name == "LOG_DISARMED":
                 if seen_log_disarmed:
                     return False
-                seen_log_disarmed = True
                 if m.Value != 1:
                     return False
-        return False
+                seen_log_disarmed = True
+        
+        return seen_log_replay and seen_log_disarmed
 
     def is_replay_log(self, logfile_path):
         '''returns true if an XKF1 or NKF1 message appears in first 5000
@@ -105,32 +125,39 @@ class CheckReplayBranch(object):
     def get_logs(self):
         return sorted(glob.glob("logs/*.BIN"))
 
+    def _checkout_branch(self, branch):
+        '''Helper to checkout a branch'''
+        self.repo.head.reference = branch
+        self.repo.head.reset(index=True, working_tree=True)
+
+    def _build_autotest_args(self, vehicle):
+        '''Build arguments for autotest.py'''
+        args = ["Tools/autotest/autotest.py"]
+        
+        if self.no_debug:
+            args.append("--no-debug")
+        else:
+            args.append("--debug")
+        
+        if self.no_clean:
+            args.append("--no-clean")
+        
+        args.extend([f"build.{vehicle}", f"test.{vehicle}.Replay"])
+        return args
+
     def run_autotest_replay_on_master(self, vehicle):
         # remember where we were:
         old_branch = self.repo.active_branch
 
         # check out the master branch:
-        self.repo.head.reference = self.master
-        self.repo.head.reset(index=True, working_tree=True)
+        self._checkout_branch(self.master)
 
         # generate logs:
-        args = ["Tools/autotest/autotest.py"]
-
-        if self.no_debug:
-            args.append("--no-debug")
-        else:
-            args.append("--debug")
-
-        if self.no_clean:
-            args.append("--no-clean")
-
-        args.extend([f"build.{vehicle}", f"test.{vehicle}.Replay"])
-
+        args = self._build_autotest_args(vehicle)
         subprocess.check_call(args) # actually run the test
 
         # check out the original branch:
-        self.repo.head.reference = old_branch
-        self.repo.head.reset(index=True, working_tree=True)
+        self._checkout_branch(old_branch)
 
     def find_replayed_logs(self):
         '''find logs which were replayed in the autotest'''
@@ -148,6 +175,51 @@ class CheckReplayBranch(object):
                 replayed_logs.add(match.group(1))
         return sorted(list(replayed_logs))
 
+    def _process_replay_log(self, log):
+        '''Process a single replay log and return success status'''
+        self.progress("Running Replay on (%s)" % log)
+        old_logs = self.get_logs()
+        self.run_replay_on_log(log)
+        new_logs = self.get_logs()
+        delta = [x for x in new_logs if x not in old_logs]
+        
+        if len(delta) != 1:
+            raise ValueError("Expected a single new log")
+        
+        new_log = delta[0]
+        self.progress("Running check_replay.py on Replay output log: %s" % new_log)
+        
+        # run check_replay across Replay log
+        if check_replay.check_log(new_log, verbose=True):
+            self.progress("check_replay.py of (%s): OK" % new_log)
+            return True
+        else:
+            self.progress("check_replay.py of (%s): FAILED" % new_log)
+            return False
+
+    def _process_vehicle(self, vehicle):
+        '''Process a single vehicle and return success status'''
+        self.progress("Running autotest Replay on %s (%s)" % (self.master, vehicle))
+        self.run_autotest_replay_on_master(vehicle)
+
+        # need to check now as running a new test for a new vehicle deletes the logs
+        self.progress("Building Replay")
+        self.build_replay()
+        self.progress("Build of Replay done")
+
+        # check all replayable logs
+        self.progress("Finding replayed logs")
+        replay_logs = self.find_replayed_logs()
+
+        if len(replay_logs) == 0:
+            raise ValueError("Found no Replay logs")
+        
+        for log in replay_logs:
+            if not self._process_replay_log(log):
+                return False
+        
+        return True
+
     def run(self):
         self.topdir = self.find_topdir()
         self.repo = self.find_repo()
@@ -158,39 +230,8 @@ class CheckReplayBranch(object):
 
         success = True
         for vehicle in self.vehicles:
-            self.progress("Running autotest Replay on %s (%s)" % (self.master, vehicle))
-            self.run_autotest_replay_on_master(vehicle)
-
-            # need to check now as running a new test for a new vehicle deletes the logs
-            self.progress("Building Replay")
-            self.build_replay()
-            self.progress("Build of Replay done")
-
-            # check all replayable logs
-            self.progress("Finding replayed logs")
-            replay_logs = self.find_replayed_logs()
-
-            if len(replay_logs) == 0:
-                raise ValueError("Found no Replay logs")
-            for log in replay_logs:
-                self.progress("Running Replay on (%s)" % log)
-                old_logs = self.get_logs()
-                self.run_replay_on_log(log)
-                new_logs = self.get_logs()
-                delta = [x for x in new_logs if x not in old_logs]
-                if len(delta) != 1:
-                    raise ValueError("Expected a single new log")
-                new_log = delta[0]
-                self.progress("Running check_replay.py on Replay output log: %s" % new_log)
-
-                # run check_replay across Replay log
-                if check_replay.check_log(new_log, verbose=True):
-                    self.progress("check_replay.py of (%s): OK" % new_log)
-                else:
-                    self.progress("check_replay.py of (%s): FAILED" % new_log)
-                    success = False
-
-            if not success:
+            if not self._process_vehicle(vehicle):
+                success = False
                 # don't continue to next vehicle so bad logs are still around
                 break
 
