@@ -23,48 +23,53 @@ from extract_param_defaults import output_params
 from extract_param_defaults import parse_arguments
 from extract_param_defaults import sort_params
 
+# Constants for duplicated literals
+DUMMY_BIN_FILE = 'dummy.bin'
+QGCS_HEADER = "\n# # Vehicle-Id Component-Id Name Value Type\n"
+QGCS_FORMAT_STRING = "%u %u %-15s %.6f %u"
+
 
 class TestArgParseParameters(unittest.TestCase):
     def test_command_line_arguments_combinations(self):
         # Check the 'format' and 'sort' default parameters
-        args = parse_arguments(['dummy.bin'])
+        args = parse_arguments([DUMMY_BIN_FILE])
         self.assertEqual(args.format, 'missionplanner')
         self.assertEqual(args.sort, 'missionplanner')
 
         # Check the 'format' and 'sort' parameters to see if 'sort' can be explicitly overwritten
-        args = parse_arguments(['-s', 'none', 'dummy.bin'])
+        args = parse_arguments(['-s', 'none', DUMMY_BIN_FILE])
         self.assertEqual(args.format, 'missionplanner')
         self.assertEqual(args.sort, 'none')
 
         # Check the 'format' and 'sort' parameters to see if 'sort' can be implicitly overwritten (mavproxy)
-        args = parse_arguments(['-f', 'mavproxy', 'dummy.bin'])
+        args = parse_arguments(['-f', 'mavproxy', DUMMY_BIN_FILE])
         self.assertEqual(args.format, 'mavproxy')
         self.assertEqual(args.sort, 'mavproxy')
 
         # Check the 'format' and 'sort' parameters to see if 'sort' can be implicitly overwritten (qgcs)
-        args = parse_arguments(['-f', 'qgcs', 'dummy.bin'])
+        args = parse_arguments(['-f', 'qgcs', DUMMY_BIN_FILE])
         self.assertEqual(args.format, 'qgcs')
         self.assertEqual(args.sort, 'qgcs')
 
         # Check the 'format' and 'sort' parameters
-        args = parse_arguments(['-f', 'mavproxy', '-s', 'none', 'dummy.bin'])
+        args = parse_arguments(['-f', 'mavproxy', '-s', 'none', DUMMY_BIN_FILE])
         self.assertEqual(args.format, 'mavproxy')
         self.assertEqual(args.sort, 'none')
 
         # Assert that a SystemExit is raised when --sysid is used without --format set to qgcs
         with self.assertRaises(SystemExit):
             with patch('builtins.print') as mock_print:
-                parse_arguments(['-f', 'mavproxy', '-i', '7', 'dummy.bin'])
+                parse_arguments(['-f', 'mavproxy', '-i', '7', DUMMY_BIN_FILE])
                 mock_print.assert_called_once_with("--sysid parameter is only relevant if --format is qgcs")
 
         # Assert that a SystemExit is raised when --compid is used without --format set to qgcs
         with self.assertRaises(SystemExit):
             with patch('builtins.print') as mock_print:
-                parse_arguments(['-f', 'missionplanner', '-c', '3', 'dummy.bin'])
+                parse_arguments(['-f', 'missionplanner', '-c', '3', DUMMY_BIN_FILE])
                 mock_print.assert_called_once_with("--compid parameter is only relevant if --format is qgcs")
 
         # Assert that a valid sysid and compid are parsed correctly
-        args = parse_arguments(['-f', 'qgcs', '-i', '7', '-c', '3', 'dummy.bin'])
+        args = parse_arguments(['-f', 'qgcs', '-i', '7', '-c', '3', DUMMY_BIN_FILE])
         self.assertEqual(args.format, 'qgcs')
         self.assertEqual(args.sort, 'qgcs')
         self.assertEqual(args.sysid, 7)
@@ -80,10 +85,10 @@ class TestExtractParameterDefaultValues(unittest.TestCase):
 
         # Call the function with a dummy logfile path
         with self.assertRaises(SystemExit) as cm:
-            extract_parameter_default_values('dummy.bin')
+            extract_parameter_default_values(DUMMY_BIN_FILE)
 
         # Check the error message
-        self.assertEqual(str(cm.exception), "Error opening the dummy.bin logfile: Test exception")
+        self.assertEqual(str(cm.exception), f"Error opening the {DUMMY_BIN_FILE} logfile: Test exception")
 
     @patch('extract_param_defaults.mavutil.mavlink_connection')
     def test_extract_parameter_default_values(self, mock_mavlink_connection):
@@ -97,7 +102,7 @@ class TestExtractParameterDefaultValues(unittest.TestCase):
         ]
 
         # Call the function with a dummy logfile path
-        defaults = extract_parameter_default_values('dummy.bin')
+        defaults = extract_parameter_default_values(DUMMY_BIN_FILE)
 
         # Check if the defaults dictionary contains the correct parameters and values
         self.assertEqual(defaults, {'PARAM1': 1.1, 'PARAM2': 2.0})
@@ -111,7 +116,7 @@ class TestExtractParameterDefaultValues(unittest.TestCase):
 
         # Call the function with a dummy logfile path and assert SystemExit is raised with the correct message
         with self.assertRaises(SystemExit) as cm:
-            extract_parameter_default_values('dummy.bin')
+            extract_parameter_default_values(DUMMY_BIN_FILE)
         self.assertEqual(str(cm.exception), NO_DEFAULT_VALUES_MESSAGE)
 
     @patch('extract_param_defaults.mavutil.mavlink_connection')
@@ -123,7 +128,7 @@ class TestExtractParameterDefaultValues(unittest.TestCase):
 
         # Call the function with a dummy logfile path and assert SystemExit is raised with the correct message
         with self.assertRaises(SystemExit) as cm:
-            extract_parameter_default_values('dummy.bin')
+            extract_parameter_default_values(DUMMY_BIN_FILE)
         self.assertEqual(str(cm.exception), NO_DEFAULT_VALUES_MESSAGE)
 
     @patch('extract_param_defaults.mavutil.mavlink_connection')
@@ -135,7 +140,7 @@ class TestExtractParameterDefaultValues(unittest.TestCase):
 
         # Call the function with a dummy logfile path
         with self.assertRaises(SystemExit):
-            extract_parameter_default_values('dummy.bin')
+            extract_parameter_default_values(DUMMY_BIN_FILE)
 
     @patch('extract_param_defaults.mavutil.mavlink_connection')
     def test_long_parameter_name(self, mock_mavlink_connection):
@@ -146,7 +151,7 @@ class TestExtractParameterDefaultValues(unittest.TestCase):
 
         # Call the function with a dummy logfile path
         with self.assertRaises(SystemExit):
-            extract_parameter_default_values('dummy.bin')
+            extract_parameter_default_values(DUMMY_BIN_FILE)
 
 
 class TestSortFunctions(unittest.TestCase):
@@ -231,9 +236,9 @@ class TestOutputParams(unittest.TestCase):
         output_params(defaults, 'qgcs')
 
         # Check if the print function was called with the correct parameters
-        expected_calls = [unittest.mock.call("\n# # Vehicle-Id Component-Id Name Value Type\n"),
-                          unittest.mock.call("%u %u %-15s %.6f %u" % (1, 1, 'PARAM1', 1.0, 9)),
-                          unittest.mock.call("%u %u %-15s %.6f %u" % (1, 1, 'PARAM2', 2.0, 9))]
+        expected_calls = [unittest.mock.call(QGCS_HEADER),
+                          unittest.mock.call(QGCS_FORMAT_STRING % (1, 1, 'PARAM1', 1.0, 9)),
+                          unittest.mock.call(QGCS_FORMAT_STRING % (1, 1, 'PARAM2', 2.0, 9))]
         mock_print.assert_has_calls(expected_calls, any_order=False)
 
     @patch('extract_param_defaults.print')
@@ -246,9 +251,9 @@ class TestOutputParams(unittest.TestCase):
         output_params(defaults, 'qgcs', 2, 4)
 
         # Check if the print function was called with the correct parameters
-        expected_calls = [unittest.mock.call("\n# # Vehicle-Id Component-Id Name Value Type\n"),
-                          unittest.mock.call("%u %u %-15s %.6f %u" % (2, 4, 'PARAM1', 1.0, 9)),
-                          unittest.mock.call("%u %u %-15s %.6f %u" % (2, 4, 'PARAM2', 2.0, 9))]
+        expected_calls = [unittest.mock.call(QGCS_HEADER),
+                          unittest.mock.call(QGCS_FORMAT_STRING % (2, 4, 'PARAM1', 1.0, 9)),
+                          unittest.mock.call(QGCS_FORMAT_STRING % (2, 4, 'PARAM2', 2.0, 9))]
         mock_print.assert_has_calls(expected_calls, any_order=False)
 
     @patch('extract_param_defaults.print')
@@ -262,10 +267,10 @@ class TestOutputParams(unittest.TestCase):
 
         # Check if the print function was called with the correct parameters
         expected_calls = [
-            unittest.mock.call("\n# # Vehicle-Id Component-Id Name Value Type\n"),
-            unittest.mock.call("%u %u %-15s %.6f %u" % (3, 7, 'MAV_SYSID', 3.0, 9)),
-            unittest.mock.call("%u %u %-15s %.6f %u" % (3, 7, 'PARAM1', 1.0, 9)),
-            unittest.mock.call("%u %u %-15s %.6f %u" % (3, 7, 'PARAM2', 2.0, 9)),
+            unittest.mock.call(QGCS_HEADER),
+            unittest.mock.call(QGCS_FORMAT_STRING % (3, 7, 'MAV_SYSID', 3.0, 9)),
+            unittest.mock.call(QGCS_FORMAT_STRING % (3, 7, 'PARAM1', 1.0, 9)),
+            unittest.mock.call(QGCS_FORMAT_STRING % (3, 7, 'PARAM2', 2.0, 9)),
         ]
         mock_print.assert_has_calls(expected_calls, any_order=False)
 

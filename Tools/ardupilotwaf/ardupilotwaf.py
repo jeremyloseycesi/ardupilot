@@ -11,10 +11,13 @@ from pathlib import Path
 from collections import OrderedDict
 import subprocess
 
+# Define constant for duplicated literal
+CPP_EXTENSION = '*.cpp'
+
 SOURCE_EXTS = [
     '*.S',
     '*.c',
-    '*.cpp',
+    CPP_EXTENSION,
 ]
 
 COMMON_VEHICLE_DEPENDENT_CAN_LIBRARIES = [
@@ -191,55 +194,61 @@ def ap_autoconfigure(execute_method):
             raise Errors.WafError('The project is badly configured: run "waf configure" again!')
 
         env = ConfigSet.ConfigSet()
-        do_config = False
-
-        try:
-            p = os.path.join(Context.out_dir, Build.CACHE_DIR, self.variant + Build.CACHE_SUFFIX)
-            env.load(p)
-        except EnvironmentError:
-            raise Errors.WafError('The project is not configured for board {0}: run "waf configure --board {0} [...]" first!'.format(self.variant))
-
-        lock_env = ConfigSet.ConfigSet()
-
-        try:
-            lock_env.load(os.path.join(Context.top_dir, Options.lockfile))
-        except EnvironmentError:
-            Logs.warn('Configuring the project')
-            do_config = True
-        else:
-            if lock_env.run_dir != Context.run_dir:
-                do_config = True
-            else:
-                h = 0
-
-                for f in env.CONFIGURE_FILES:
-                    try:
-                        h = Utils.h_list((h, Utils.readf(f, 'rb')))
-                    except EnvironmentError:
-                        do_config = True
-                        break
-                else:
-                    do_config = h != env.CONFIGURE_HASH
+        do_config = _should_reconfigure(self, env)
 
         if do_config:
-            cmd = lock_env.config_cmd or 'configure'
-            tmp = Options.options.__dict__
-
-            if env.OPTIONS and sorted(env.OPTIONS.keys()) == sorted(tmp.keys()):
-                Options.options.__dict__ = env.OPTIONS
-            else:
-                raise Errors.WafError('The project configure options have changed: run "waf configure" again!')
-
-            try:
-                run_command(cmd)
-            finally:
-                Options.options.__dict__ = tmp
-
+            _run_reconfigure(self, env)
             run_command(self.cmd)
         else:
             return execute_method(self)
 
     return execute
+
+def _should_reconfigure(ctx, env):
+    """Helper function to determine if reconfiguration is needed"""
+    try:
+        p = os.path.join(Context.out_dir, Build.CACHE_DIR, ctx.variant + Build.CACHE_SUFFIX)
+        env.load(p)
+    except EnvironmentError:
+        raise Errors.WafError('The project is not configured for board {0}: run "waf configure --board {0} [...]" first!'.format(ctx.variant))
+
+    lock_env = ConfigSet.ConfigSet()
+
+    try:
+        lock_env.load(os.path.join(Context.top_dir, Options.lockfile))
+    except EnvironmentError:
+        Logs.warn('Configuring the project')
+        return True
+    
+    if lock_env.run_dir != Context.run_dir:
+        return True
+    
+    h = 0
+    for f in env.CONFIGURE_FILES:
+        try:
+            h = Utils.h_list((h, Utils.readf(f, 'rb')))
+        except EnvironmentError:
+            return True
+    
+    return h != env.CONFIGURE_HASH
+
+def _run_reconfigure(ctx, env):
+    """Helper function to run reconfiguration"""
+    lock_env = ConfigSet.ConfigSet()
+    lock_env.load(os.path.join(Context.top_dir, Options.lockfile))
+    
+    cmd = lock_env.config_cmd or 'configure'
+    tmp = Options.options.__dict__
+
+    if env.OPTIONS and sorted(env.OPTIONS.keys()) == sorted(tmp.keys()):
+        Options.options.__dict__ = env.OPTIONS
+    else:
+        raise Errors.WafError('The project configure options have changed: run "waf configure" again!')
+
+    try:
+        run_command(cmd)
+    finally:
+        Options.options.__dict__ = tmp
 
 def ap_configure_post_recurse():
     post_recurse_orig = Configure.ConfigurationContext.post_recurse
@@ -298,7 +307,7 @@ class upload_fw_blueos(Task.Task):
         files = {
           'binary': open(binary_path, 'rb')
         }
-        response = requests.post(url, files=files, verify=False)
+        response = requests.post(url, files=files, verify=True)
         if response.status_code != 200:
             raise Errors.WafError(f"Failed to upload firmware to BlueOS: {response.status_code}: {response.text}")
         print("Upload complete")
@@ -466,7 +475,12 @@ def ap_stlib_target(self):
     self.target = '#%s' % os.path.join('lib', self.target)
 
 @conf
-def ap_find_tests(bld, use=[], DOUBLE_PRECISION_SOURCES=[]):
+def ap_find_tests(bld, use=None, DOUBLE_PRECISION_SOURCES=None):
+    if use is None:
+        use = []
+    if DOUBLE_PRECISION_SOURCES is None:
+        DOUBLE_PRECISION_SOURCES = []
+    
     if not bld.env.HAS_GTEST:
         return
 
@@ -479,7 +493,7 @@ def ap_find_tests(bld, use=[], DOUBLE_PRECISION_SOURCES=[]):
 
     includes = [bld.srcnode.abspath() + '/tests/']
 
-    for f in bld.path.ant_glob(incl='*.cpp'):
+    for f in bld.path.ant_glob(incl=CPP_EXTENSION):
         t = ap_program(
             bld,
             features=features,
@@ -533,7 +547,10 @@ def write_version_header(ctx, tgt):
             print('#define {} {}'.format(k, v), file=f)
 
 @conf
-def ap_find_benchmarks(bld, use=[]):
+def ap_find_benchmarks(bld, use=None):
+    if use is None:
+        use = []
+    
     if not bld.env.HAS_GBENCHMARK:
         return
 
@@ -547,7 +564,7 @@ def ap_find_benchmarks(bld, use=[]):
         while to_remove in bld.env.CXXFLAGS:
             bld.env.CXXFLAGS.remove(to_remove)
 
-    for f in bld.path.ant_glob(incl='*.cpp'):
+    for f in bld.path.ant_glob(incl=CPP_EXTENSION):
         ap_program(
             bld,
             features=['gbenchmark'],
@@ -624,8 +641,11 @@ def _process_build_command(bld):
 
 def build_command(name,
                    targets=None,
-                   program_group_list=[],
+                   program_group_list=None,
                    doc='build shortcut'):
+    if program_group_list is None:
+        program_group_list = []
+    
     _build_commands[name] = dict(
         targets=targets,
         program_group_list=program_group_list,

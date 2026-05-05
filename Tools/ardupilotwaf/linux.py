@@ -22,6 +22,10 @@ import linux_hwdef  # noqa: E402
 @feature('linux_ap_program')
 @after_method('process_source')
 def linux_firmware(self):
+    # This function is intentionally empty as it serves as a feature marker
+    # for the waf build system. The 'linux_ap_program' feature is used to
+    # identify Linux-specific ArduPilot programs during the build process,
+    # but no additional processing is required at this stage.
     pass
 
 

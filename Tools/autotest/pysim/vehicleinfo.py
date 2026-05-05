@@ -29,24 +29,28 @@ class VehicleInfo(object):
         default_frame = self.default_frame(vehicle)
         return self.options[vehicle]["frames"][default_frame]["waf_target"]
 
-    def options_for_frame(self, frame, vehicle, opts):
-        """Return information about how to sitl for frame e.g. build-type==sitl"""
-        ret = None
+    def _find_frame_config(self, frame, vehicle):
+        """Helper method to find frame configuration by matching frame prefixes or suffixes"""
         frames = self.options[vehicle]["frames"]
+        
         if frame in frames:
-            ret = self.options[vehicle]["frames"][frame]
-        else:
-            for p in ["octa", "tri", "y6", "firefly", "heli", "gazebo", "last_letter", "jsbsim", "quadplane", "plane-elevon", "plane-vtail", "plane", "airsim"]:
-                if frame.startswith(p):
-                    ret = self.options[vehicle]["frames"][p]
-                    break
-        if ret is None:
-            if frame.endswith("-heli"):
-                ret = self.options[vehicle]["frames"]["heli"]
-        if ret is None:
-            print("WARNING: no config for frame (%s)" % frame)
-            ret = {}
+            return self.options[vehicle]["frames"][frame]
+        
+        frame_prefixes = ["octa", "tri", "y6", "firefly", "heli", "gazebo", 
+                         "last_letter", "jsbsim", "quadplane", "plane-elevon", 
+                         "plane-vtail", "plane", "airsim"]
+        
+        for prefix in frame_prefixes:
+            if frame.startswith(prefix):
+                return self.options[vehicle]["frames"][prefix]
+        
+        if frame.endswith("-heli"):
+            return self.options[vehicle]["frames"]["heli"]
+        
+        return None
 
+    def _apply_defaults_and_overrides(self, ret, frame, vehicle, opts):
+        """Helper method to apply default values and command-line overrides"""
         if "model" not in ret:
             ret["model"] = frame
 
@@ -56,9 +60,8 @@ class VehicleInfo(object):
         if opts.model is not None:
             ret["model"] = opts.model
 
-        if (ret["model"].find("xplane") != -1 or ret["model"].find("flightaxis") != -1):
+        if ret["model"].find("xplane") != -1 or ret["model"].find("flightaxis") != -1:
             ret["sitl-port"] = False
-
 
         if "waf_target" not in ret:
             ret["waf_target"] = self.default_waf_target(vehicle)
@@ -66,4 +69,14 @@ class VehicleInfo(object):
         if opts.build_target is not None:
             ret["waf_target"] = opts.build_target
 
+    def options_for_frame(self, frame, vehicle, opts):
+        """Return information about how to sitl for frame e.g. build-type==sitl"""
+        ret = self._find_frame_config(frame, vehicle)
+        
+        if ret is None:
+            print("WARNING: no config for frame (%s)" % frame)
+            ret = {}
+        
+        self._apply_defaults_and_overrides(ret, frame, vehicle, opts)
+        
         return ret

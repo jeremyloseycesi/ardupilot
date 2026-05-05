@@ -205,7 +205,8 @@ class MagcalFrame(wx.Frame):
             flag=wx.EXPAND | wx.ALL,
         )
 
-    def timer_callback(self, evt):
+    def _collect_mavlink_messages(self):
+        """Collect all pending mavlink messages from the connection."""
         close_requested = False
         mavlink_msgs = {}
         while self._conn.poll():
@@ -221,23 +222,19 @@ class MagcalFrame(wx.Frame):
                 l = mavlink_msgs[m.compass_id]
                 l[0] = l[1]
                 l[1] = m
+        return close_requested, mavlink_msgs
 
-        if close_requested:
-            self._timer.Stop()
-            self.Destroy()
-            return
-
-        if not mavlink_msgs:
-            return
-
+    def _add_new_compass_panels(self, mavlink_msgs):
+        """Add panels for any new compass IDs and return whether fit is needed."""
         needs_fit = False
         for k in mavlink_msgs:
             if k not in self._magcal_panels:
                 self.add_compass(k)
                 needs_fit = True
-        if needs_fit:
-            self._sizer.Fit(self)
+        return needs_fit
 
+    def _update_compass_panels(self, mavlink_msgs):
+        """Update all compass panels with their respective messages."""
         for k, l in mavlink_msgs.items():
             for m in l:
                 if not m:
@@ -247,3 +244,20 @@ class MagcalFrame(wx.Frame):
                     panel.mavlink_magcal_progress(m)
                 elif m.get_type() == 'MAG_CAL_REPORT':
                     panel.mavlink_magcal_report(m)
+
+    def timer_callback(self, evt):
+        close_requested, mavlink_msgs = self._collect_mavlink_messages()
+
+        if close_requested:
+            self._timer.Stop()
+            self.Destroy()
+            return
+
+        if not mavlink_msgs:
+            return
+
+        needs_fit = self._add_new_compass_panels(mavlink_msgs)
+        if needs_fit:
+            self._sizer.Fit(self)
+
+        self._update_compass_panels(mavlink_msgs)

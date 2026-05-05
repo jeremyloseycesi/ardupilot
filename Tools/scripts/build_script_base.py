@@ -37,6 +37,28 @@ class BuildScriptBase:
     def __init__(self):
         self.tmpdir = None  # Can be set by subclasses that need it
 
+    def _process_output_line(self, line_bytes, prefix, show_output):
+        """Process a single line of output from subprocess"""
+        filtered = filter(lambda x: chr(x) in string.printable, bytearray(line_bytes))
+        line_str = "".join([chr(c) for c in filtered])
+        formatted = "%s: %s" % (prefix, line_str.rstrip())
+        if show_output:
+            print(formatted)
+        return line_str
+
+    def _handle_process_failure(self, returncode, cmd_list, output, show_output, show_output_on_error, process_failure_content):
+        """Handle subprocess failure by logging and raising exception"""
+        if not show_output and show_output_on_error:
+            print(output)
+        self.progress("Process failed (%s)" % str(returncode))
+        try:
+            path = pathlib.Path(self.tmpdir, f"process-failure-{int(time.time())}")
+            path.write_text(process_failure_content)
+            self.progress("Wrote process failure file (%s)" % path)
+        except Exception:  # noqa: BLE001 — best-effort debug-file write
+            self.progress("Writing process failure file failed")
+        raise subprocess.CalledProcessError(returncode, cmd_list)
+
     def run_program(self, prefix, cmd_list, show_output=True, env=None, show_output_on_error=True, show_command=None, cwd="."):
         if show_command is None:
             show_command = True
@@ -67,31 +89,12 @@ class BuildScriptBase:
                     # select not available on Windows... probably...
                 time.sleep(0.1)
                 continue
-            x = bytearray(x)
-            x = filter(lambda x : chr(x) in string.printable, x)
-            x = "".join([chr(c) for c in x])
-            output += x
-            process_failure_content += x
-            x = x.rstrip()
-            some_output = "%s: %s" % (prefix, x)
-            if show_output:
-                print(some_output)
+            line_str = self._process_output_line(x, prefix, show_output)
+            output += line_str
+            process_failure_content += line_str
         (_, status) = returncode
         if status != 0:
-            if not show_output and show_output_on_error:
-                # we were told not to show output, but we just
-                # failed... so show output...
-                print(output)
-            self.progress("Process failed (%s)" %
-                          str(returncode))
-            try:
-                path = pathlib.Path(self.tmpdir, f"process-failure-{int(time.time())}")
-                path.write_text(process_failure_content)
-                self.progress("Wrote process failure file (%s)" % path)
-            except Exception:  # noqa: BLE001 — best-effort debug-file write
-                self.progress("Writing process failure file failed")
-            raise subprocess.CalledProcessError(
-                returncode, cmd_list)
+            self._handle_process_failure(returncode, cmd_list, output, show_output, show_output_on_error, process_failure_content)
         return output
 
     def find_current_git_branch_or_sha1(self):
@@ -197,6 +200,20 @@ class BuildScriptBase:
             pass
         return paths
 
+    def _check_board_hwdef_modified(self, board_obj, bl, modified_abs):
+        """Check if a board's hwdef files have been modified"""
+        for hwdef_dir in bl.hwdef_dir:
+            hwdef_path = os.path.join(hwdef_dir, board_obj.name, "hwdef.dat")
+            if not os.path.exists(hwdef_path):
+                continue
+            includes = self.collect_hwdef_includes(hwdef_path)
+            hwdef_bl_path = os.path.join(hwdef_dir, board_obj.name, "hwdef-bl.dat")
+            if os.path.exists(hwdef_bl_path):
+                includes.update(self.collect_hwdef_includes(hwdef_bl_path))
+            if includes & modified_abs:
+                return True
+        return False
+
     def find_modified_boards(self, branch, master_branch, use_merge_base=True):
         '''find boards whose hwdef files have been modified between
         branch and master'''
@@ -217,24 +234,52 @@ class BuildScriptBase:
         modified_board_names = []
 
         for board_obj in bl.boards:
-            for hwdef_dir in bl.hwdef_dir:
-                hwdef_path = os.path.join(hwdef_dir, board_obj.name, "hwdef.dat")
-                if not os.path.exists(hwdef_path):
-                    continue
-                includes = self.collect_hwdef_includes(hwdef_path)
-                hwdef_bl_path = os.path.join(hwdef_dir, board_obj.name, "hwdef-bl.dat")
-                if os.path.exists(hwdef_bl_path):
-                    includes.update(self.collect_hwdef_includes(hwdef_bl_path))
-                if includes & modified_abs:
-                    modified_board_names.append(board_obj.name)
-                    self.progress("Board %s uses modified hwdef" % board_obj.name)
-                    break
+            if self._check_board_hwdef_modified(board_obj, bl, modified_abs):
+                modified_board_names.append(board_obj.name)
+                self.progress("Board %s uses modified hwdef" % board_obj.name)
 
         return sorted(modified_board_names, key=lambda x: x.lower())
 
     def progress(self, string):
         '''pretty-print progress'''
         print(f"{self.progress_prefix()}: {string}", file=sys.stderr)
+
+    def _parse_size_sections(self, size_a_output):
+        """Parse size -A output for crash_log, heap, and extflash sections"""
+        crash_log_size = None
+        heap_size = 0
+        ext_flash_used = 0
+        for line in size_a_output.splitlines()[1:]:
+            if ".crash_log" in line:
+                row = line.strip().split()
+                crash_log_size = int(row[1])
+            if ".heap" in line:
+                row = line.strip().split()
+                heap_size = int(row[1])
+            if ".extflash" in line:
+                row = line.strip().split()
+                if int(row[1]) > 0:
+                    ext_flash_used = int(row[1])
+        return crash_log_size, heap_size, ext_flash_used
+
+    def _parse_size_row(self, row, crash_log_size, heap_size, ext_flash_used):
+        """Parse a size output row and return size dict"""
+        if crash_log_size is None:
+            size_bss = int(row[2])
+            size_free_flash = None
+        else:
+            size_bss = int(row[2]) - crash_log_size
+            size_free_flash = crash_log_size
+        size_bss -= heap_size
+
+        return dict(
+            size_text=int(row[0]),
+            size_data=int(row[1]),
+            size_bss=size_bss,
+            size_total=int(row[0]) + int(row[1]) - ext_flash_used,
+            size_free_flash=size_free_flash,
+            ext_flash_used=ext_flash_used if ext_flash_used else None,
+        )
 
     def size_for_elf(self, elf_path, toolchain="arm-none-eabi"):
         '''run size on an ELF file and return parsed results dict.
@@ -254,20 +299,7 @@ class BuildScriptBase:
             "SIZE", [size_tool, "-A", elf_path], show_output=False)
 
         # parse size -A output for .crash_log, .heap, .extflash
-        crash_log_size = None
-        heap_size = 0
-        ext_flash_used = 0
-        for line in size_a_output.splitlines()[1:]:
-            if ".crash_log" in line:
-                row = line.strip().split()
-                crash_log_size = int(row[1])
-            if ".heap" in line:
-                row = line.strip().split()
-                heap_size = int(row[1])
-            if ".extflash" in line:
-                row = line.strip().split()
-                if int(row[1]) > 0:
-                    ext_flash_used = int(row[1])
+        crash_log_size, heap_size, ext_flash_used = self._parse_size_sections(size_a_output)
 
         # parse standard size output
         lines = size_output.splitlines()[1:]
@@ -276,22 +308,6 @@ class BuildScriptBase:
             row = line.strip().split()
             if len(row) < 3:
                 continue
-
-            if crash_log_size is None:
-                size_bss = int(row[2])
-                size_free_flash = None
-            else:
-                size_bss = int(row[2]) - crash_log_size
-                size_free_flash = crash_log_size
-            size_bss -= heap_size
-
-            return dict(
-                size_text=int(row[0]),
-                size_data=int(row[1]),
-                size_bss=size_bss,
-                size_total=int(row[0]) + int(row[1]) - ext_flash_used,
-                size_free_flash=size_free_flash,
-                ext_flash_used=ext_flash_used if ext_flash_used else None,
-            )
+            return self._parse_size_row(row, crash_log_size, heap_size, ext_flash_used)
 
         raise ValueError(f"Could not parse size output for {elf_path}")

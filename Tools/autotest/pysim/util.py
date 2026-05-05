@@ -19,6 +19,12 @@ import pexpect
 
 RADIUS_OF_EARTH = 6378100.0  # in meters
 
+# Constants for duplicated literals
+GDB_SCRIPT_PATH = '/tmp/x.gdb'
+GDB_BREAKPOINT_FORMAT = "b %s\n"
+GDB_DISABLE_CMD = "disable\n"
+RUNNING_CMD_FORMAT = "Running: %s"
+
 # List of open terminal windows for macosx
 windowID = []
 
@@ -381,10 +387,11 @@ class FakeMacOSXSpawn(object):
         print(message)
 
     def kill(self, sig):
-        # self.progress("FakeMacOSXSpawn: ignoring kill(%s)" % str(sig))
+        # Intentionally empty - ignoring kill signals for MacOSX spawned processes
         pass
 
     def isalive(self):
+        # Always returns True as we assume the process is alive for MacOSX spawned processes
         self.progress("FakeMacOSXSpawn: assuming process is alive")
         return True
 
@@ -414,7 +421,181 @@ class PSpawnStdPrettyPrinter(object):
         print("%s: %s" % (self.prefix, line), file=self.output)
 
     def flush(self):
+        # Intentionally empty - no buffering to flush in this implementation
         pass
+
+
+def _write_gdb_script(breakpoints, disable_breakpoints):
+    """Helper function to write GDB script file."""
+    with open(GDB_SCRIPT_PATH, "w") as f:
+        f.write("set pagination off\n")
+        for breakingpoint in breakpoints:
+            f.write(GDB_BREAKPOINT_FORMAT % (breakingpoint,))
+        if disable_breakpoints:
+            f.write(GDB_DISABLE_CMD)
+    return GDB_SCRIPT_PATH
+
+
+def _write_gdbserver_script(breakpoints, disable_breakpoints):
+    """Helper function to write GDB script for gdbserver."""
+    with open(GDB_SCRIPT_PATH, "w") as f:
+        f.write("target extended-remote localhost:3333\nc\n")
+        for breakingpoint in breakpoints:
+            f.write(GDB_BREAKPOINT_FORMAT % (breakingpoint,))
+        if disable_breakpoints:
+            f.write(GDB_DISABLE_CMD)
+    return GDB_SCRIPT_PATH
+
+
+def _build_base_cmd(binary, valgrind, callgrind, model, gdbserver, gdb, breakpoints, 
+                    disable_breakpoints, strace, lldb, gdb_no_tui):
+    """Helper function to build the base command for SITL."""
+    cmd = []
+    
+    if (callgrind or valgrind) and os.path.exists('/usr/bin/valgrind'):
+        vgdb_prefix = os.path.join(tempfile.gettempdir(), "vgdb-pipe")
+        log_file = valgrind_log_filepath(binary=binary, model=model)
+        cmd.extend([
+            'valgrind',
+            "--soname-synonyms=somalloc=nouserintercepts",
+            '--vgdb-prefix=%s' % vgdb_prefix,
+            '-q',
+            '--log-file=%s' % log_file])
+        if callgrind:
+            cmd.extend(["--tool=callgrind"])
+    
+    if gdbserver:
+        cmd.extend(['gdbserver', 'localhost:3333'])
+        if gdb:
+            _write_gdbserver_script(breakpoints, disable_breakpoints)
+            run_cmd('screen -d -m -S ardupilot-gdbserver '
+                    'bash -c "gdb -x %s"' % GDB_SCRIPT_PATH)
+    elif gdb:
+        _write_gdb_script(breakpoints, disable_breakpoints)
+        if not gdb_no_tui:
+            with open(GDB_SCRIPT_PATH, "a") as f:
+                f.write("tui enable\n")
+        with open(GDB_SCRIPT_PATH, "a") as f:
+            f.write("r\n")
+        
+        if sys.platform == "darwin" and os.getenv('DISPLAY'):
+            cmd.extend(['gdb', '-x', GDB_SCRIPT_PATH, '--args'])
+        elif os.environ.get('DISPLAY'):
+            cmd.extend(['xterm', '-e', 'gdb', '-x', GDB_SCRIPT_PATH, '--args'])
+        else:
+            cmd.extend(['screen', '-L', '-Logfile', 'gdb.log', '-d', '-m', '-S', 
+                       'ardupilot-gdb', 'gdb', '--cd', os.getcwd(), '-x', 
+                       GDB_SCRIPT_PATH, binary, '--args'])
+    elif strace:
+        cmd.append("strace")
+        strace_options = ['-f', '-o', binary + '.strace', '-s', '8000', '-ttt']
+        cmd.extend(strace_options)
+    elif lldb:
+        with open("/tmp/x.lldb", "w") as f:
+            for breakingpoint in breakpoints:
+                f.write("b %s\n" % (breakingpoint,))
+            if disable_breakpoints:
+                f.write(GDB_DISABLE_CMD)
+            f.write("settings set target.process.stop-on-exec false\n")
+            f.write("process launch\n")
+        
+        if sys.platform == "darwin" and os.getenv('DISPLAY'):
+            cmd.extend(['lldb', '-s', '/tmp/x.lldb', '--'])
+        elif os.environ.get('DISPLAY'):
+            cmd.extend(['xterm', '-e', 'lldb', '-s', '/tmp/x.lldb', '--'])
+        else:
+            raise RuntimeError("DISPLAY was not set")
+    
+    cmd.append(binary)
+    return cmd
+
+
+def _build_defaults_list(defaults_filepath, param_defaults, speedup, supplementary):
+    """Helper function to build defaults file list."""
+    defaults = []
+    
+    if defaults_filepath is None:
+        defaults_filepath = []
+    if not isinstance(defaults_filepath, list):
+        defaults_filepath = [defaults_filepath]
+    defaults = [reltopdir(path) for path in defaults_filepath]
+
+    if param_defaults is not None:
+        text = "".join([f"{name} {value}\n" for (name, value) in param_defaults.items()])
+        filepath = tempfile.NamedTemporaryFile(mode="w", delete=False)
+        print(text, file=filepath)
+        filepath.close()
+        defaults.append(str(filepath.name))
+
+    if not supplementary:
+        if speedup is not None and speedup != 1:
+            ntf = tempfile.NamedTemporaryFile(mode="w", delete=False)
+            print(f"SIM_SPEEDUP {speedup}", file=ntf)
+            ntf.close()
+            defaults = [ntf.name] + defaults
+    
+    return defaults
+
+
+def _add_sitl_arguments(cmd, wipe, home, model, speedup, sim_rate_hz, 
+                       unhide_parameters, enable_fgview, supplementary):
+    """Helper function to add SITL-specific arguments."""
+    if not supplementary:
+        if wipe:
+            cmd.append('-w')
+        if home is not None:
+            cmd.extend(['--home', home])
+        if model is not None:
+            cmd.extend(['--model', model])
+        if sim_rate_hz is not None:
+            cmd.extend(['--rate', str(sim_rate_hz)])
+        if unhide_parameters:
+            cmd.extend(['--unhide-groups'])
+        cmd.append('--serial1=tcp:2')
+        if enable_fgview:
+            cmd.append("--enable-fgview")
+
+
+def _spawn_process(cmd, cwd, gdb, lldb, binary, pexpect_logfile):
+    """Helper function to spawn the SITL process."""
+    if (gdb or lldb) and sys.platform == "darwin" and os.getenv('DISPLAY'):
+        atexit.register(kill_mac_terminal)
+        mydir = os.path.dirname(os.path.realpath(__file__))
+        autotest_dir = os.path.realpath(os.path.join(mydir, '..'))
+        runme = [os.path.join(autotest_dir, "run_in_terminal_window.sh"), 'mactest']
+        runme.extend(cmd)
+        print(cmd)
+        out = subprocess.Popen(runme, stdout=subprocess.PIPE, cwd=cwd).communicate()[0]
+        out = out.decode('utf-8')
+        p = re.compile('tab 1 of window id (.*)')
+
+        tstart = time.time()
+        while time.time() - tstart < 5:
+            tabs = p.findall(out)
+            if len(tabs) > 0:
+                break
+            time.sleep(0.1)
+        time.sleep(2)
+        if len(tabs) > 0:
+            windowID.append(tabs[0])
+        else:
+            print("Cannot find %s process terminal" % binary)
+        return FakeMacOSXSpawn()
+    elif gdb and not os.getenv('DISPLAY'):
+        subprocess.Popen(cmd, cwd=cwd)
+        atexit.register(kill_screen_gdb)
+        return pexpect.spawn("true", ["true"],
+                             logfile=pexpect_logfile,
+                             encoding='ascii',
+                             timeout=5)
+    else:
+        print(RUNNING_CMD_FORMAT % cmd_as_shell(cmd))
+        first = cmd[0]
+        rest = cmd[1:]
+        child = pexpect.spawn(str(first), rest, logfile=pexpect_logfile, 
+                            encoding='ascii', timeout=5, cwd=cwd)
+        pexpect_autoclose(child)
+        return child
 
 
 def start_SITL(binary,
@@ -429,7 +610,7 @@ def start_SITL(binary,
                speedup=1,
                sim_rate_hz=None,
                defaults_filepath: list | None = None,
-               param_defaults=None,  # dictionary
+               param_defaults=None,
                unhide_parameters=False,
                gdbserver=False,
                breakpoints: list | None = None,
@@ -450,121 +631,18 @@ def start_SITL(binary,
     if customisations is None:
         customisations = []
 
-    cmd = []
-    # pexpect doesn't like pathlib:
     if cwd is not None:
         cwd = str(cwd)
     if not isinstance(binary, str):
         binary = str(binary)
-    if (callgrind or valgrind) and os.path.exists('/usr/bin/valgrind'):
-        # we specify a prefix for vgdb-pipe because on Vagrant virtual
-        # machines the pipes are created on the mountpoint for the
-        # shared directory with the host machine.  mmap's,
-        # unsurprisingly, fail on files created on that mountpoint.
-        vgdb_prefix = os.path.join(tempfile.gettempdir(), "vgdb-pipe")
-        log_file = valgrind_log_filepath(binary=binary, model=model)
-        cmd.extend([
-            'valgrind',
-            # adding this option allows valgrind to cope with the overload
-            # of operator new
-            "--soname-synonyms=somalloc=nouserintercepts",
-            '--vgdb-prefix=%s' % vgdb_prefix,
-            '-q',
-            '--log-file=%s' % log_file])
-        if callgrind:
-            cmd.extend(["--tool=callgrind"])
-    if gdbserver:
-        cmd.extend(['gdbserver', 'localhost:3333'])
-        if gdb:
-            # attach gdb to the gdbserver:
-            f = open("/tmp/x.gdb", "w")
-            f.write("target extended-remote localhost:3333\nc\n")
-            for breakingpoint in breakpoints:
-                f.write("b %s\n" % (breakingpoint,))
-            if disable_breakpoints:
-                f.write("disable\n")
-            f.close()
-            run_cmd('screen -d -m -S ardupilot-gdbserver '
-                    'bash -c "gdb -x /tmp/x.gdb"')
-    elif gdb:
-        f = open("/tmp/x.gdb", "w")
-        f.write("set pagination off\n")
-        for breakingpoint in breakpoints:
-            f.write("b %s\n" % (breakingpoint,))
-        if disable_breakpoints:
-            f.write("disable\n")
-        if not gdb_no_tui:
-            f.write("tui enable\n")
-        f.write("r\n")
-        f.close()
-        if sys.platform == "darwin" and os.getenv('DISPLAY'):
-            cmd.extend(['gdb', '-x', '/tmp/x.gdb', '--args'])
-        elif os.environ.get('DISPLAY'):
-            cmd.extend(['xterm', '-e', 'gdb', '-x', '/tmp/x.gdb', '--args'])
-        else:
-            cmd.extend(['screen',
-                        '-L', '-Logfile', 'gdb.log',
-                        '-d',
-                        '-m',
-                        '-S', 'ardupilot-gdb',
-                        'gdb', '--cd', os.getcwd(), '-x', '/tmp/x.gdb', binary, '--args'])
-    elif strace:
-        cmd.append("strace")
-        strace_options = ['-f', '-o', binary + '.strace', '-s', '8000', '-ttt']
-        cmd.extend(strace_options)
-    elif lldb:
-        f = open("/tmp/x.lldb", "w")
-        for breakingpoint in breakpoints:
-            f.write("b %s\n" % (breakingpoint,))
-        if disable_breakpoints:
-            f.write("disable\n")
-        f.write("settings set target.process.stop-on-exec false\n")
-        f.write("process launch\n")
-        f.close()
-        if sys.platform == "darwin" and os.getenv('DISPLAY'):
-            cmd.extend(['lldb', '-s', '/tmp/x.lldb', '--'])
-        elif os.environ.get('DISPLAY'):
-            cmd.extend(['xterm', '-e', 'lldb', '-s', '/tmp/x.lldb', '--'])
-        else:
-            raise RuntimeError("DISPLAY was not set")
 
-    cmd.append(binary)
+    cmd = _build_base_cmd(binary, valgrind, callgrind, model, gdbserver, gdb, 
+                         breakpoints, disable_breakpoints, strace, lldb, gdb_no_tui)
 
-    if defaults_filepath is None:
-        defaults_filepath = []
-    if not isinstance(defaults_filepath, list):
-        defaults_filepath = [defaults_filepath]
-    defaults = [reltopdir(path) for path in defaults_filepath]
+    defaults = _build_defaults_list(defaults_filepath, param_defaults, speedup, supplementary)
 
-    if param_defaults is not None:
-        text = "".join([f"{name} {value}\n" for (name, value) in param_defaults.items()])
-        filepath = tempfile.NamedTemporaryFile(mode="w", delete=False)
-        print(text, file=filepath)
-        filepath.close()
-        defaults.append(str(filepath.name))
-
-    if not supplementary:
-        if wipe:
-            cmd.append('-w')
-        if home is not None:
-            cmd.extend(['--home', home])
-        if model is not None:
-            cmd.extend(['--model', model])
-        if speedup is not None and speedup != 1:
-            ntf = tempfile.NamedTemporaryFile(mode="w", delete=False)
-            print(f"SIM_SPEEDUP {speedup}", file=ntf)
-            ntf.close()
-            # prepend it so that a caller can override the speedup in
-            # passed-in defaults:
-            defaults = [ntf.name] + defaults
-        if sim_rate_hz is not None:
-            cmd.extend(['--rate', str(sim_rate_hz)])
-        if unhide_parameters:
-            cmd.extend(['--unhide-groups'])
-        # somewhere for MAVProxy to connect to:
-        cmd.append('--serial1=tcp:2')
-        if enable_fgview:
-            cmd.append("--enable-fgview")
+    _add_sitl_arguments(cmd, wipe, home, model, speedup, sim_rate_hz, 
+                       unhide_parameters, enable_fgview, supplementary)
 
     if len(defaults):
         cmd.extend(['--defaults', ",".join(defaults)])
@@ -579,59 +657,10 @@ def start_SITL(binary,
         pexpect_logfile_prefix = os.path.basename(binary)
     pexpect_logfile = PSpawnStdPrettyPrinter(prefix=pexpect_logfile_prefix)
 
-    if (gdb or lldb) and sys.platform == "darwin" and os.getenv('DISPLAY'):
-        # on MacOS record the window IDs so we can close them later
-        atexit.register(kill_mac_terminal)
-        child = None
-        mydir = os.path.dirname(os.path.realpath(__file__))
-        autotest_dir = os.path.realpath(os.path.join(mydir, '..'))
-        runme = [os.path.join(autotest_dir, "run_in_terminal_window.sh"), 'mactest']
-        runme.extend(cmd)
-        print(cmd)
-        out = subprocess.Popen(runme, stdout=subprocess.PIPE, cwd=cwd).communicate()[0]
-        out = out.decode('utf-8')
-        p = re.compile('tab 1 of window id (.*)')
-
-        tstart = time.time()
-        while time.time() - tstart < 5:
-            tabs = p.findall(out)
-
-            if len(tabs) > 0:
-                break
-
-            time.sleep(0.1)
-        # sleep for extra 2 seconds for application to start
-        time.sleep(2)
-        if len(tabs) > 0:
-            windowID.append(tabs[0])
-        else:
-            print("Cannot find %s process terminal" % binary)
-        child = FakeMacOSXSpawn()
-    elif gdb and not os.getenv('DISPLAY'):
-        subprocess.Popen(cmd, cwd=cwd)
-        atexit.register(kill_screen_gdb)
-        # we are expected to return a pexpect wrapped around the
-        # stdout of the ArduPilot binary.  Not going to happen until
-        # AP gets a redirect-stdout-to-filehandle option.  So, in the
-        # meantime, return a dummy:
-        return pexpect.spawn("true", ["true"],
-                             logfile=pexpect_logfile,
-                             encoding='ascii',
-                             timeout=5)
-    else:
-        print("Running: %s" % cmd_as_shell(cmd))
-
-        first = cmd[0]
-        rest = cmd[1:]
-        child = pexpect.spawn(str(first), rest, logfile=pexpect_logfile, encoding='ascii', timeout=5, cwd=cwd)
-        pexpect_autoclose(child)
+    child = _spawn_process(cmd, cwd, gdb, lldb, binary, pexpect_logfile)
+    
     if gdb or lldb:
-        # if we run GDB we do so in an xterm.  "Waiting for
-        # connection" is never going to appear on xterm's output.
-        # ... so let's give it another magic second.
         time.sleep(1)
-        # TODO: have a SITL-compiled ardupilot able to have its
-        # console on an output fd.
     else:
         child.expect('Waiting for ', timeout=300)
     return child
@@ -689,7 +718,7 @@ def start_MAVProxy_SITL(atype,
     cmd.extend(['--default-modules', 'misc,wp,rally,fence,param,arm,mode,rc,cmdlong,output'])
 
     print("PYTHONPATH: %s" % str(env['PYTHONPATH']))
-    print("Running: %s" % cmd_as_shell(cmd))
+    print(RUNNING_CMD_FORMAT % cmd_as_shell(cmd))
 
     ret = pexpect.spawn(cmd[0], cmd[1:], logfile=logfile, encoding='ascii', timeout=pexpect_timeout, env=env)
     ret.delaybeforesend = 0
@@ -702,7 +731,7 @@ def start_PPP_daemon(ips, sockaddr):
 
     cmd = "sudo pppd socket %s debug noauth nodetach %s" % (sockaddr, ips)
     cmd = cmd.split()
-    print("Running: %s" % cmd_as_shell(cmd))
+    print(RUNNING_CMD_FORMAT % cmd_as_shell(cmd))
 
     ret = pexpect.spawn(cmd[0], cmd[1:], logfile=sys.stdout, encoding='ascii', timeout=30)
     ret.delaybeforesend = 0
@@ -794,69 +823,3 @@ def gps_newpos(lat, lon, bearing, distance):
     dr = distance / RADIUS_OF_EARTH
 
     lat2 = asin(sin(lat1) * cos(dr) +
-                cos(lat1) * sin(dr) * cos(brng))
-    lon2 = lon1 + atan2(sin(brng) * sin(dr) * cos(lat1),
-                        cos(dr) - sin(lat1) * sin(lat2))
-    return degrees(lat2), degrees(lon2)
-
-
-def gps_distance(lat1, lon1, lat2, lon2):
-    """Return distance between two points in meters,
-    coordinates are in degrees
-    thanks to http://www.movable-type.co.uk/scripts/latlong.html ."""
-    lat1 = math.radians(lat1)
-    lat2 = math.radians(lat2)
-    lon1 = math.radians(lon1)
-    lon2 = math.radians(lon2)
-    dLat = lat2 - lat1
-    dLon = lon2 - lon1
-
-    a = math.sin(0.5 * dLat)**2 + math.sin(0.5 * dLon)**2 * math.cos(lat1) * math.cos(lat2)
-    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
-    return RADIUS_OF_EARTH * c
-
-
-def gps_bearing(lat1, lon1, lat2, lon2):
-    """Return bearing between two points in degrees, in range 0-360
-    thanks to http://www.movable-type.co.uk/scripts/latlong.html ."""
-    lat1 = math.radians(lat1)
-    lat2 = math.radians(lat2)
-    lon1 = math.radians(lon1)
-    lon2 = math.radians(lon2)
-    dLon = lon2 - lon1
-    y = math.sin(dLon) * math.cos(lat2)
-    x = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(dLon)
-    bearing = math.degrees(math.atan2(y, x))
-    if bearing < 0:
-        bearing += 360.0
-    return bearing
-
-
-def constrain(value, minv, maxv):
-    """Constrain a value to a range."""
-    if value < minv:
-        value = minv
-    if value > maxv:
-        value = maxv
-    return value
-
-
-def load_local_module(fname):
-    """load a python module from within the ardupilot tree"""
-    fname = os.path.join(topdir(), fname)
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("local_module", fname)
-    ret = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ret)
-    return ret
-
-
-def get_git_hash(short=False):
-    short_v = "--short=8 " if short else ""
-    githash = run_cmd(f'git rev-parse {short_v}HEAD', output=True, directory=reltopdir('.')).strip()
-    return githash.decode('utf-8')
-
-
-if __name__ == "__main__":
-    import doctest
-    doctest.testmod()

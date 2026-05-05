@@ -71,6 +71,9 @@ prog_groups = re.compile(r"@Group: *(\w*).*((?:\n[ \t]*// @(Path): (\S+))+)", re
 
 apm_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), '../../../')
 
+# Define constant for @PREFIX@ literal
+PREFIX_PLACEHOLDER = '@PREFIX@'
+
 
 def find_vehicle_parameter_filepath(vehicle_name):
     apm_tools_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), '../../../Tools/')
@@ -176,8 +179,64 @@ vehicle = Vehicle(truename, path, reference=reference)
 debug('Found vehicle type %s' % vehicle.name)
 
 
+def process_param_field(p, field_name, field_value, vehicle_reference):
+    """Process a single parameter field."""
+    if field_name in known_param_fields:
+        value = field_value.replace(PREFIX_PLACEHOLDER, vehicle_reference).rstrip()
+        if hasattr(p, field_name):
+            if field_name in documentation_tags_which_are_comma_separated_nv_pairs:
+                # allow concatenation of (e.g.) bitmask fields
+                x = getattr(p, field_name)
+                x += ", "
+                x += value
+                value = x
+            else:
+                error("%s already has field %s" % (p.name, field_name))
+        setattr(p, field_name, value)
+    elif field_name in frozenset(["CopyFieldsFrom", "CopyValuesFrom"]):
+        setattr(p, field_name, field_value)
+    else:
+        error(f"param: unknown parameter metadata field '{field_name}'")
+
+
+def validate_param_values_bitmask(p):
+    """Validate that both Values and Bitmask are not present."""
+    if (getattr(p, 'Values', None) is not None and
+            getattr(p, 'Bitmask', None) is not None):
+        error("Both @Values and @Bitmask present")
+
+
+def process_vehicle_param_match(vehicle, param_match):
+    """Process a single parameter match from vehicle."""
+    (only_vehicles, param_name, field_text) = (param_match[0].strip(),
+                                               param_match[1].strip(),
+                                               param_match[2].strip())
+    if len(only_vehicles):
+        only_vehicles_list = [x.strip() for x in only_vehicles.split(",")]
+        for only_vehicle in only_vehicles_list:
+            if only_vehicle not in valid_truenames:
+                raise ValueError("Invalid only_vehicle %s" % only_vehicle)
+        if vehicle.truename not in only_vehicles_list:
+            return None
+    
+    p = Parameter(vehicle.reference+":"+param_name, current_file)
+    debug(p.name + ' ')
+    global current_param
+    current_param = p.name
+    fields = prog_param_fields.findall(field_text)
+    p.__field_text = field_text
+    
+    for field in fields:
+        (field_name, field_value) = (field[0].strip(), field[1].strip())
+        process_param_field(p, field_name, field_value, "")
+    
+    validate_param_values_bitmask(p)
+    return p
+
+
 def process_vehicle(vehicle):
     debug("===\n\n\nProcessing %s" % vehicle.name)
+    global current_file
     current_file = vehicle.path+'/Parameters.cpp'
 
     f = open(current_file)
@@ -201,52 +260,13 @@ def process_vehicle(vehicle):
         if not any(lib.name == parsed_l.name for parsed_l in libraries):
             libraries.append(lib)
 
-    param_matches = []
     param_matches = prog_param.findall(p_text)
 
     for param_match in param_matches:
-        (only_vehicles, param_name, field_text) = (param_match[0].strip(),
-                                                   param_match[1].strip(),
-                                                   param_match[2].strip())
-        if len(only_vehicles):
-            only_vehicles_list = [x.strip() for x in only_vehicles.split(",")]
-            for only_vehicle in only_vehicles_list:
-                if only_vehicle not in valid_truenames:
-                    raise ValueError("Invalid only_vehicle %s" % only_vehicle)
-            if vehicle.truename not in only_vehicles_list:
-                continue
-        p = Parameter(vehicle.reference+":"+param_name, current_file)
-        debug(p.name + ' ')
-        global current_param
-        current_param = p.name
-        fields = prog_param_fields.findall(field_text)
-        p.__field_text = field_text
-        field_list = []
-        for field in fields:
-            (field_name, field_value) = (field[0].strip(), field[1].strip())
-            field_list.append(field_name)
-            if field_name in known_param_fields:
-                value = re.sub('@PREFIX@', "", field_value).rstrip()
-                if hasattr(p, field_name):
-                    if field_name in documentation_tags_which_are_comma_separated_nv_pairs:
-                        # allow concatenation of (e.g.) bitmask fields
-                        x = eval("p.%s" % field_name)
-                        x += ", "
-                        x += value
-                        value = x
-                    else:
-                        error("%s already has field %s" % (p.name, field_name))
-                setattr(p, field_name, value)
-            elif field_name in frozenset(["CopyFieldsFrom", "CopyValuesFrom"]):
-                setattr(p, field_name, field_value)
-            else:
-                error(f"param: unknown parameter metadata field '{field_name}'")
-
-        if (getattr(p, 'Values', None) is not None and
-                getattr(p, 'Bitmask', None) is not None):
-            error("Both @Values and @Bitmask present")
-
-        vehicle.params.append(p)
+        p = process_vehicle_param_match(vehicle, param_match)
+        if p is not None:
+            vehicle.params.append(p)
+    
     current_file = None
     debug("Processed %u params" % len(vehicle.params))
 
@@ -266,6 +286,158 @@ def all_vehicles(vehicle_list: list) -> bool:
 
 def applicable_to_vehicle(vehicle: str, vehicle_list: list) -> bool:
     return vehicle in vehicle_list or all_vehicles(vehicle_list)
+
+
+def create_vector3_params(p):
+    """Create X, Y, Z parameters from a Vector3Parameter."""
+    params_to_add = []
+    for axis in 'X', 'Y', 'Z':
+        new_p = copy.copy(p)
+        new_p.change_name(p.name + "_" + axis)
+        for a in ["Description"]:
+            if hasattr(new_p, a):
+                current = getattr(new_p, a)
+                setattr(new_p, a, current + " (%s-axis)" % axis)
+        params_to_add.append(new_p)
+    return params_to_add
+
+
+def process_library_param_tagged_fields(p, field_text, vehicle, library):
+    """Process tagged fields for a library parameter."""
+    fields = prog_param_tagged_fields.findall(field_text)
+    seen_values_or_bitmask_for_this_vehicle = False
+    seen_values_or_bitmask_for_other_vehicle = False
+    
+    for field in fields:
+        (field_name, only_for_vehicles, field_value) = (field[0].strip(),
+                                                        field[1].strip(),
+                                                        field[2].strip())
+        only_for_vehicles = only_for_vehicles.split(",")
+        only_for_vehicles = [some_vehicle.strip() for some_vehicle in only_for_vehicles]
+        
+        if not all_vehicles(only_for_vehicles):
+            delta = set(only_for_vehicles) - set(truename_map.values())
+            if len(delta):
+                error("Unknown vehicles (%s)" % delta)
+        
+        debug("field_name=%s vehicle=%s field[1]=%s only_for_vehicles=%s\n" %
+              (field_name, vehicle.name, field[1], str(only_for_vehicles)))
+        
+        if field_name not in known_param_fields:
+            error(f"tagged param: unknown parameter metadata field '{field_name}'")
+            continue
+        
+        if not applicable_to_vehicle(vehicle.name, only_for_vehicles):
+            if len(only_for_vehicles) and field_name in documentation_tags_which_are_comma_separated_nv_pairs:
+                seen_values_or_bitmask_for_other_vehicle = True
+            continue
+
+        append_value = False
+        if field_name in documentation_tags_which_are_comma_separated_nv_pairs:
+            if applicable_to_vehicle(vehicle.name, only_for_vehicles):
+                if seen_values_or_bitmask_for_this_vehicle:
+                    append_value = hasattr(p, field_name)
+                seen_values_or_bitmask_for_this_vehicle = True
+            else:
+                if seen_values_or_bitmask_for_this_vehicle:
+                    continue
+                append_value = hasattr(p, field_name)
+
+        value = field_value.replace(PREFIX_PLACEHOLDER, library.name)
+        if append_value:
+            setattr(p, field_name, getattr(p, field_name) + ',' + value)
+        else:
+            setattr(p, field_name, value)
+    
+    return seen_values_or_bitmask_for_this_vehicle, seen_values_or_bitmask_for_other_vehicle
+
+
+def process_library_param_match(vehicle, library, param_match):
+    """Process a single parameter match from library."""
+    (only_vehicles, param_name, field_text) = (param_match[0].strip(),
+                                               param_match[1].strip(),
+                                               param_match[2].strip())
+    if len(only_vehicles):
+        only_vehicles_list = [x.strip() for x in only_vehicles.split(",")]
+        for only_vehicle in only_vehicles_list:
+            if only_vehicle not in valid_truenames:
+                raise ValueError("Invalid only_vehicle %s" % only_vehicle)
+        if not applicable_to_vehicle(vehicle.name, only_vehicles_list):
+            return []
+    
+    p = Parameter(library.name+param_name, current_file)
+    debug(p.name + ' ')
+    global current_param
+    current_param = p.name
+    fields = prog_param_fields.findall(field_text)
+    p.__field_text = field_text
+    
+    for field in fields:
+        (field_name, field_value) = (field[0].strip(), field[1].strip())
+        process_param_field(p, field_name, field_value, library.name)
+
+    debug("matching %s" % field_text)
+    seen_this, seen_other = process_library_param_tagged_fields(p, field_text, vehicle, library)
+
+    validate_param_values_bitmask(p)
+
+    if (getattr(p, 'Values', None) is None and
+            getattr(p, 'Bitmask', None) is None):
+        # values and Bitmask available for this vehicle
+        if seen_other:
+            # we've (e.g.) seen @Values{Copter} when we're
+            # processing for Rover, and haven't seen either
+            # @Values: or @Vales{Rover} - so we omit this
+            # parameter on the assumption that it is not
+            # applicable for this vehicle.
+            return []
+
+    if getattr(p, 'Vector3Parameter', None) is not None:
+        params_to_add = create_vector3_params(p)
+    else:
+        params_to_add = [p]
+
+    return params_to_add
+
+
+def process_library_groups(p_text, library, libraryfname, vehicle):
+    """Process group matches in library text."""
+    group_matches = prog_groups.findall(p_text)
+    debug("Found %u groups" % len(group_matches))
+    debug(group_matches)
+    done_groups = dict()
+    
+    for group_match in group_matches:
+        group = group_match[0].strip()
+        debug("Group: %s" % group)
+        do_append = True
+        if group in done_groups:
+            # this is to handle cases like the RangeFinder
+            # parameters, where the wasp stuff gets tack into the
+            # same RNGFND1_ group
+            lib = done_groups[group]
+            do_append = False
+        else:
+            lib = Library(group)
+            done_groups[group] = lib
+
+        fields = prog_param_fields.findall(group_match[1].strip())
+        for field in fields:
+            (field_name, field_value) = (field[0].strip(), field[1].strip())
+            if field_name in known_group_fields:
+                setattr(lib, field_name, field_value)
+            elif field_name in ["CopyFieldsFrom", "CopyValuesFrom"]:
+                setattr(lib, field_name, field_value)
+            else:
+                error(f"unknown parameter metadata field '{field_name}'")
+        
+        if not any(lib.Path == parsed_l.Path for parsed_l in libraries):
+            if do_append:
+                lib.set_name(library.name + lib.name)
+            debug("Group name: %s" % lib.name)
+            process_library(vehicle, lib, os.path.dirname(libraryfname))
+            if do_append:
+                alllibs.append(lib)
 
 
 def process_library(vehicle, library, pathprefix=None):
@@ -292,116 +464,10 @@ def process_library(vehicle, library, pathprefix=None):
 
         param_matches = prog_param.findall(p_text)
         debug("Found %u documented parameters" % len(param_matches))
+        
         for param_match in param_matches:
-            (only_vehicles, param_name, field_text) = (param_match[0].strip(),
-                                                       param_match[1].strip(),
-                                                       param_match[2].strip())
-            if len(only_vehicles):
-                only_vehicles_list = [x.strip() for x in only_vehicles.split(",")]
-                for only_vehicle in only_vehicles_list:
-                    if only_vehicle not in valid_truenames:
-                        raise ValueError("Invalid only_vehicle %s" % only_vehicle)
-                if not applicable_to_vehicle(vehicle.name, only_vehicles_list):
-                    continue
-            p = Parameter(library.name+param_name, current_file)
-            debug(p.name + ' ')
-            global current_param
-            current_param = p.name
-            fields = prog_param_fields.findall(field_text)
-            p.__field_text = field_text
-            field_list = []
-            for field in fields:
-                (field_name, field_value) = (field[0].strip(), field[1].strip())
-                field_list.append(field_name)
-                if field_name in known_param_fields:
-                    value = re.sub('@PREFIX@', library.name, field_value)
-                    if hasattr(p, field_name):
-                        if field_name in documentation_tags_which_are_comma_separated_nv_pairs:
-                            # allow concatenation of (e.g.) bitmask fields
-                            x = eval("p.%s" % field_name)
-                            x += ", "
-                            x += value
-                            value = x
-                        else:
-                            error("%s already has field %s" % (p.name, field_name))
-                    setattr(p, field_name, value)
-                elif field_name in frozenset(["CopyFieldsFrom", "CopyValuesFrom"]):
-                    setattr(p, field_name, field_value)
-                else:
-                    error(f"param: unknown parameter metadata field '{field_name}'")
-
-            debug("matching %s" % field_text)
-            fields = prog_param_tagged_fields.findall(field_text)
-            # a parameter is considered to be vehicle-specific if
-            # there does not exist a Values: or Values{VehicleName}
-            # for that vehicle but @Values{OtherVehicle} exists.
-            seen_values_or_bitmask_for_this_vehicle = False
-            seen_values_or_bitmask_for_other_vehicle = False
-            for field in fields:
-                (field_name, only_for_vehicles, field_value) = (field[0].strip(),
-                                                                field[1].strip(),
-                                                                field[2].strip())
-                only_for_vehicles = only_for_vehicles.split(",")
-                only_for_vehicles = [some_vehicle.strip() for some_vehicle in only_for_vehicles]
-                if not all_vehicles(only_for_vehicles):
-                    delta = set(only_for_vehicles) - set(truename_map.values())
-                    if len(delta):
-                        error("Unknown vehicles (%s)" % delta)
-                debug("field_name=%s vehicle=%s field[1]=%s only_for_vehicles=%s\n" %
-                      (field_name, vehicle.name, field[1], str(only_for_vehicles)))
-                if field_name not in known_param_fields:
-                    error(f"tagged param: unknown parameter metadata field '{field_name}'")
-                    continue
-                if not applicable_to_vehicle(vehicle.name, only_for_vehicles):
-                    if len(only_for_vehicles) and field_name in documentation_tags_which_are_comma_separated_nv_pairs:
-                        seen_values_or_bitmask_for_other_vehicle = True
-                    continue
-
-                append_value = False
-                if field_name in documentation_tags_which_are_comma_separated_nv_pairs:
-                    if applicable_to_vehicle(vehicle.name, only_for_vehicles):
-                        if seen_values_or_bitmask_for_this_vehicle:
-                            append_value = hasattr(p, field_name)
-                        seen_values_or_bitmask_for_this_vehicle = True
-                    else:
-                        if seen_values_or_bitmask_for_this_vehicle:
-                            continue
-                        append_value = hasattr(p, field_name)
-
-                value = re.sub('@PREFIX@', library.name, field_value)
-                if append_value:
-                    setattr(p, field_name, getattr(p, field_name) + ',' + value)
-                else:
-                    setattr(p, field_name, value)
-
-            if (getattr(p, 'Values', None) is not None and
-                    getattr(p, 'Bitmask', None) is not None):
-                error("Both @Values and @Bitmask present")
-
-            if (getattr(p, 'Values', None) is None and
-                    getattr(p, 'Bitmask', None) is None):
-                # values and Bitmask available for this vehicle
-                if seen_values_or_bitmask_for_other_vehicle:
-                    # we've (e.g.) seen @Values{Copter} when we're
-                    # processing for Rover, and haven't seen either
-                    # @Values: or @Vales{Rover} - so we omit this
-                    # parameter on the assumption that it is not
-                    # applicable for this vehicle.
-                    continue
-
-            if getattr(p, 'Vector3Parameter', None) is not None:
-                params_to_add = []
-                for axis in 'X', 'Y', 'Z':
-                    new_p = copy.copy(p)
-                    new_p.change_name(p.name + "_" + axis)
-                    for a in ["Description"]:
-                        if hasattr(new_p, a):
-                            current = getattr(new_p, a)
-                            setattr(new_p, a, current + " (%s-axis)" % axis)
-                    params_to_add.append(new_p)
-            else:
-                params_to_add = [p]
-
+            params_to_add = process_library_param_match(vehicle, library, param_match)
+            
             for p in params_to_add:
                 p.path = path # Add path. Later deleted - only used for duplicates
                 if library.check_duplicates and library.has_param(p.name):
@@ -409,41 +475,9 @@ def process_library(vehicle, library, pathprefix=None):
                     continue
                 library.params.append(p)
 
-        group_matches = prog_groups.findall(p_text)
-        debug("Found %u groups" % len(group_matches))
-        debug(group_matches)
-        done_groups = dict()
-        for group_match in group_matches:
-            group = group_match[0].strip()
-            debug("Group: %s" % group)
-            do_append = True
-            if group in done_groups:
-                # this is to handle cases like the RangeFinder
-                # parameters, where the wasp stuff gets tack into the
-                # same RNGFND1_ group
-                lib = done_groups[group]
-                do_append = False
-            else:
-                lib = Library(group)
-                done_groups[group] = lib
+        process_library_groups(p_text, library, libraryfname, vehicle)
 
-            fields = prog_param_fields.findall(group_match[1].strip())
-            for field in fields:
-                (field_name, field_value) = (field[0].strip(), field[1].strip())
-                if field_name in known_group_fields:
-                    setattr(lib, field_name, field_value)
-                elif field_name in ["CopyFieldsFrom", "CopyValuesFrom"]:
-                    setattr(p, field_name, field_value)
-                else:
-                    error(f"unknown parameter metadata field '{field_name}'")
-            if not any(lib.Path == parsed_l.Path for parsed_l in libraries):
-                if do_append:
-                    lib.set_name(library.name + lib.name)
-                debug("Group name: %s" % lib.name)
-                process_library(vehicle, lib, os.path.dirname(libraryfname))
-                if do_append:
-                    alllibs.append(lib)
-
+    global current_file
     current_file = None
 
 
@@ -498,6 +532,22 @@ def clean_param(param):
         del param.Vector3Parameter
 
 
+def find_param_by_name(wanted_name, vehicle_params, libraries):
+    """Find a parameter by name in vehicle params or libraries."""
+    for x in vehicle_params:
+        name = x.name
+        (v, name) = name.split(":")
+        if name == wanted_name:
+            return x
+    
+    for lib in libraries:
+        for x in lib.params:
+            if x.name == wanted_name:
+                return x
+    
+    return None
+
+
 def do_copy_values(vehicle_params, libraries, param):
     if not hasattr(param, "CopyValuesFrom"):
         return
@@ -509,20 +559,11 @@ def do_copy_values(vehicle_params, libraries, param):
         wanted_name += suffix
 
     del param.CopyValuesFrom
-    for x in vehicle_params:
-        name = x.name
-        (v, name) = name.split(":")
-        if name != wanted_name:
-            continue
-        param.Values = x.Values
+    
+    source_param = find_param_by_name(wanted_name, vehicle_params, libraries)
+    if source_param is not None:
+        param.Values = source_param.Values
         return
-
-    for lib in libraries:
-        for x in lib.params:
-            if x.name != wanted_name:
-                continue
-            param.Values = x.Values
-            return
 
     error("Did not find value to copy (%s wants %s)" %
           (param.name, wanted_name))
@@ -542,37 +583,84 @@ def do_copy_fields(vehicle_params, libraries, param):
         suffix = param.name[-2:]
         wanted_name += suffix
 
-    for x in vehicle_params:
-        name = x.name
-        (v, name) = name.split(":")
-        if name != wanted_name:
-            continue
-        for field in dir(x):
+    source_param = find_param_by_name(wanted_name, vehicle_params, libraries)
+    if source_param is not None:
+        for field in dir(source_param):
             if hasattr(param, field):
                 # override
                 continue
             if field.startswith("__") or field in frozenset(["name", "real_path"]):
                 # internal methods like __ne__
                 continue
-            setattr(param, field, getattr(x, field))
+            setattr(param, field, getattr(source_param, field))
         return
-
-    for lib in libraries:
-        for x in lib.params:
-            if x.name != wanted_name:
-                continue
-            for field in dir(x):
-                if hasattr(param, field):
-                    # override
-                    continue
-                if field.startswith("__") or field in frozenset(["name", "real_path"]):
-                    # internal methods like __ne__
-                    continue
-                setattr(param, field, getattr(x, field))
-            return
 
     error("Did not find value to copy (%s wants %s)" %
           (param.name, wanted_name))
+
+
+def validate_range(param):
+    """Validate Range field."""
+    if not hasattr(param, "Range"):
+        return
+    
+    rangeValues = param.__dict__["Range"].split(" ")
+    if len(rangeValues) != 2:
+        error("Invalid Range values for %s (%s)" %
+              (param.name, param.__dict__["Range"]))
+        return
+    
+    min_value = rangeValues[0]
+    max_value = rangeValues[1]
+    if not is_number(min_value):
+        error("Min value not number: %s %s" % (param.name, min_value))
+        return
+    if not is_number(max_value):
+        error("Max value not number: %s %s" % (param.name, max_value))
+        return
+
+
+def validate_values(param):
+    """Validate Values field."""
+    if not hasattr(param, "Values"):
+        return
+    
+    valueList = param.__dict__["Values"].split(",")
+    values = []
+    for i in valueList:
+        i = i.replace(" ", "")
+        values.append(i.partition(":")[0])
+
+    # Make sure all values are numbers
+    for value in values:
+        if not is_number(value):
+            error("Value not number: \"%s\"" % value)
+
+    if len(values) != len(set(values)):
+        error("Duplicate values found" + str({x for x in values if values.count(x) > 1}))
+
+
+def validate_range_values_consistency(param):
+    """Check range and values don't contradict one another."""
+    if not (hasattr(param, "Range") and hasattr(param, "Values")):
+        return
+    
+    # Get the min and max of values
+    valueList = param.__dict__["Values"].split(",")
+    values = [float(v.replace(" ", "").partition(":")[0]) for v in valueList]
+    minValue = min(values)
+    maxValue = max(values)
+
+    # Get min and max range
+    rangeValues = param.__dict__["Range"].split(" ")
+    minRange = float(rangeValues[0])
+    maxRange = float(rangeValues[1])
+
+    # Check values are within range
+    if minValue < minRange:
+        error("Range of %f to %f and value of: %f" % (minRange, maxRange, minValue))
+    if maxValue > maxRange:
+        error("Range of %f to %f and value of: %f" % (minRange, maxRange, maxValue))
 
 
 def validate(param, is_library=False):
@@ -583,72 +671,33 @@ def validate(param, is_library=False):
     current_file = param.real_path
     global current_param
     current_param = param.name
+    
     # Validate values
-    if (hasattr(param, "Range")):
-        rangeValues = param.__dict__["Range"].split(" ")
-        if (len(rangeValues) != 2):
-            error("Invalid Range values for %s (%s)" %
-                  (param.name, param.__dict__["Range"]))
-            return
-        min_value = rangeValues[0]
-        max_value = rangeValues[1]
-        if not is_number(min_value):
-            error("Min value not number: %s %s" % (param.name, min_value))
-            return
-        if not is_number(max_value):
-            error("Max value not number: %s %s" % (param.name, max_value))
-            return
+    validate_range(param)
+    
     # Check for duplicate in @value field
-    if (hasattr(param, "Values")):
-        valueList = param.__dict__["Values"].split(",")
-        values = []
-        for i in valueList:
-            i = i.replace(" ", "")
-            values.append(i.partition(":")[0])
-
-        # Make sure all values are numbers
-        for value in values:
-            if not is_number(value):
-                error("Value not number: \"%s\"" % value)
-
-        if (len(values) != len(set(values))):
-            error("Duplicate values found" + str({x for x in values if values.count(x) > 1}))
-
+    validate_values(param)
+    
     # Validate units
-    if (hasattr(param, "Units")):
+    if hasattr(param, "Units"):
         if (param.__dict__["Units"] != "") and (param.__dict__["Units"] not in known_units):
             error("unknown units field '%s'" % param.__dict__["Units"])
+    
     # Validate User
-    if (hasattr(param, "User")):
+    if hasattr(param, "User"):
         if param.User.strip() not in ["Standard", "Advanced"]:
             error("unknown user (%s)" % param.User.strip())
 
     # Validate description
-    if (hasattr(param, "Description")):
+    if hasattr(param, "Description"):
         if not param.Description or not param.Description.strip():
             error("Empty Description (%s)" % param)
 
     # Check range and values don't contradict one another
-    if (hasattr(param, "Range") and hasattr(param, "Values")):
-        # Get the min and max of values
-        valueList = param.__dict__["Values"].split(",")
-        values = [float(v.replace(" ", "").partition(":")[0]) for v in valueList]
-        minValue = min(values)
-        maxValue = max(values)
-
-        # Get min and max range
-        rangeValues = param.__dict__["Range"].split(" ")
-        minRange = float(rangeValues[0])
-        maxRange = float(rangeValues[1])
-
-        # Check values are within range
-        if minValue < minRange:
-            error("Range of %f to %f and value of: %f" % (minRange, maxRange, minValue))
-        if maxValue > maxRange:
-            error("Range of %f to %f and value of: %f" % (minRange, maxRange, maxValue))
+    validate_range_values_consistency(param)
 
     # Validate increment
-    if (hasattr(param, "Increment")):
+    if hasattr(param, "Increment"):
         if not is_number(param.Increment):
             error("Increment not number: \"%s\"" % param.Increment)
 
@@ -728,43 +777,3 @@ for emitter_name in all_emitters.keys():
         emitters_to_use.append(emitter_name)
 
 # actually invoke each emitter:
-for emitter_name in emitters_to_use:
-    emit = all_emitters[emitter_name]()
-
-    emit.emit_legacy_params = args.emit_legacy_params
-    if emit.emit_legacy_params is None:
-        if emitter_name in ('rst', 'rstlatexpdf'):
-            # do not emit legacy parameters to the Wiki
-            emit.emit_legacy_params = False
-        else:
-            emit.emit_legacy_params = True
-
-    emit.emit(vehicle)
-
-    emit.start_libraries()
-
-    # create a single parameter list for all SIM_ parameters (for rst to use)
-    sim_params = []
-    for library in libraries:
-        if library.name.startswith("SIM_"):
-            sim_params.extend(library.params)
-    sim_params = sorted(sim_params, key=lambda x : x.name)
-
-    for library in libraries:
-        if library.params:
-            # we sort the parameters in the SITL library to avoid
-            # rename, and on the assumption that an asciibetical sort
-            # gives a good layout:
-            if emitter_name == 'rst':
-                if library.not_rst:
-                    continue
-                if library.name == 'SIM_':
-                    library = copy.deepcopy(library)
-                    library.params = sim_params
-                elif library.name.startswith('SIM_'):
-                    continue
-            emit.emit(library)
-
-    emit.close()
-
-sys.exit(error_count)

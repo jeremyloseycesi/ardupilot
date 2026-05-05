@@ -44,68 +44,124 @@ class MDEmit(Emit):
         self.f.close()
 
     def start_libraries(self):
+        # This method is intentionally empty as library handling is not required for markdown emission.
+        # The base class defines this as part of the emission interface, but markdown output
+        # does not need special processing when starting library documentation sections.
         pass
 
-    def emit(self, g):
-        nparam = False # Flag indicating this is a parameter group with redundant information (ie RCn_, SERVOn_)
-        
+    def _should_skip_group(self, g):
+        """Check if parameter group should be skipped based on blacklist."""
         if g.reference == 'ArduSub':
             self.blacklist = sub_blacklist
         
         if self.blacklist is not None and g.reference in self.blacklist:
-            return
-        
+            return True
+        return False
+
+    def _get_param_name_and_flag(self, g):
+        """Get parameter name and check if it's a redundant group (nparam)."""
         pname = g.reference
+        nparam = False
         
         # Check to see this is a parameter group with redundant information
         rename = re.sub(r'\d+', 'n', g.reference)
         if rename in nparams:
             if rename in self.nparams:
-                return
+                return None, None  # Skip this group
             else:
                 self.nparams.append(rename)
                 pname = rename
                 nparam = True
         
-        # Markdown!
+        return pname, nparam
+
+    def _create_group_header(self, pname):
+        """Create markdown header for parameter group."""
         tag = '%s Parameters' % pname
         tag = tag.replace('_', '')
         link = tag.replace(' ', '-')
         
         # Add group to navigation header for BlueRobotics' ArduSub docs
         if os.getenv('BRDOC') is not None:
-            self.header += "\n- %s: %s" % (link.split('-')[0],link.lower())
+            self.header += "\n- %s: %s" % (link.split('-')[0], link.lower())
         
-        t = '\n\n# %s' % tag
+        return '\n\n# %s' % tag
+
+    def _format_param_name(self, param, nparam):
+        """Format parameter name, replacing digits with 'n' if needed."""
+        name = param.name.split(':')[-1]
+        if nparam:
+            name = re.sub(r'\d+', 'n', name, 1)
+        return name
+
+    def _should_emit_param_basic(self, param):
+        """Check basic requirements for emitting a parameter."""
+        if not self.should_emit_param(param):
+            return False
+        if not hasattr(param, 'DisplayName') or not hasattr(param, 'Description'):
+            return False
+        return True
+
+    def _create_param_header(self, param, nparam):
+        """Create parameter header with name and display name."""
+        name = self._format_param_name(param, nparam)
+        tag = '%s: %s' % (name, param.DisplayName)
+        t = '\n\n## %s' % tag
         
+        d = param.__dict__
+        if d.get('User', None) == 'Advanced':
+            t += '\n\n*Note: This parameter is for advanced users*'
+        t += "\n\n%s" % param.Description
+        
+        return t
+
+    def _format_values_table(self, values_string):
+        """Format parameter values as a markdown table."""
+        values = values_string.split(',')
+        t = "\n\n|Value|Meaning|"
+        t += "\n|:---:|:---:|"
+        for value in values:
+            v = value.split(':')
+            if len(v) != 2:
+                raise ValueError("Bad value (%s)" % v)
+            t += "\n|%s|%s|" % (v[0], v[1])
+        return t
+
+    def _emit_param_fields(self, param):
+        """Emit additional parameter fields."""
+        t = ''
+        for field in param.__dict__.keys():
+            if not self.should_emit_field(param, field):
+                continue
+            if field not in ['name', 'DisplayName', 'Description', 'User', 'SortValues'] and field in known_param_fields:
+                if field == 'Values' and Emit.prog_values_field.match(param.__dict__[field]):
+                    t += self._format_values_table(param.__dict__[field])
+                else:
+                    t += "\n\n- %s: %s" % (field, param.__dict__[field])
+        return t
+
+    def emit(self, g):
+        # Check if group should be skipped
+        if self._should_skip_group(g):
+            return
+        
+        # Get parameter name and nparam flag
+        pname, nparam = self._get_param_name_and_flag(g)
+        if pname is None:
+            return  # Skip redundant group
+        
+        # Create group header
+        t = self._create_group_header(pname)
+        
+        # Process each parameter in the group
         for param in g.params:
-            if not self.should_emit_param(param):
+            if not self._should_emit_param_basic(param):
                 continue
-            if not hasattr(param, 'DisplayName') or not hasattr(param, 'Description'):
-                continue
-            d = param.__dict__
-            name = param.name.split(':')[-1]
-            if nparam:
-                name = re.sub(r'\d+', 'n', name, 1)
-            tag = '%s: %s' % (name, param.DisplayName)
-            t += '\n\n## %s' % tag
-            if d.get('User', None) == 'Advanced':
-                t += '\n\n*Note: This parameter is for advanced users*'
-            t += "\n\n%s" % param.Description
             
-            for field in param.__dict__.keys():
-                if not self.should_emit_field(param, field):
-                    continue
-                if field not in ['name', 'DisplayName', 'Description', 'User', 'SortValues'] and field in known_param_fields:
-                    if field == 'Values' and Emit.prog_values_field.match(param.__dict__[field]):
-                        values = (param.__dict__[field]).split(',')
-                        t += "\n\n|Value|Meaning|"
-                        t += "\n|:---:|:---:|"
-                        for value in values:
-                            v = value.split(':')
-                            if len(v) != 2:
-                                raise ValueError("Bad value (%s)" % v)
-                            t += "\n|%s|%s|" % (v[0], v[1])
-                    else:
-                        t += "\n\n- %s: %s" % (field, param.__dict__[field])
+            # Create parameter header and description
+            t += self._create_param_header(param, nparam)
+            
+            # Emit additional parameter fields
+            t += self._emit_param_fields(param)
+        
         self.t += t

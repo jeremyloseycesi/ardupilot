@@ -31,6 +31,12 @@ from annotate_params import remove_prefix
 from annotate_params import split_into_lines
 from annotate_params import update_parameter_documentation
 
+# Constants for duplicated literals
+TEST_PARAM1_NAME = "Param 1"
+TEST_PARAM1_DOC = "Documentation for Param 1"
+TEST_XML_FILENAME = "test.xml"
+TEST_EXAMPLE_URL = "http://example.com/"
+
 
 class TestParamDocsUpdate(unittest.TestCase):
 
@@ -44,8 +50,8 @@ class TestParamDocsUpdate(unittest.TestCase):
         # Create a dictionary of parameter documentation
         self.doc_dict = {
             "PARAM1": {
-                "humanName": "Param 1",
-                "documentation": ["Documentation for Param 1"],
+                "humanName": TEST_PARAM1_NAME,
+                "documentation": [TEST_PARAM1_DOC],
                 "fields": {"Field1": "Value1", "Field2": "Value2"},
                 "values": {"Code1": "Value1", "Code2": "Value2"}
             },
@@ -70,7 +76,7 @@ class TestParamDocsUpdate(unittest.TestCase):
         mock_isfile.return_value = True
 
         # Call the function with a local file
-        result = get_xml_data("/path/to/local/file/", ".", "test.xml")
+        result = get_xml_data("/path/to/local/file/", ".", TEST_XML_FILENAME)
 
         # Check the result
         self.assertIsInstance(result, ET.Element)
@@ -86,18 +92,18 @@ class TestParamDocsUpdate(unittest.TestCase):
 
         # Remove the test.xml file if it exists
         try:
-            os.remove("test.xml")
+            os.remove(TEST_XML_FILENAME)
         except FileNotFoundError:
             pass
 
         # Call the function with a remote file
-        result = get_xml_data("http://example.com/", ".", "test.xml")
+        result = get_xml_data(TEST_EXAMPLE_URL, ".", TEST_XML_FILENAME)
 
         # Check the result
         self.assertIsInstance(result, ET.Element)
 
         # Assert that the requests.get function was called once
-        mock_get.assert_called_once_with("http://example.com/test.xml", timeout=5)
+        mock_get.assert_called_once_with(TEST_EXAMPLE_URL + TEST_XML_FILENAME, timeout=5)
 
     @patch('pathlib.Path.read_text', return_value='<root></root>')
     @patch('os.path.isfile')
@@ -120,13 +126,13 @@ class TestParamDocsUpdate(unittest.TestCase):
 
             # Remove the test.xml file if it exists
             try:
-                os.remove("test.xml")
+                os.remove(TEST_XML_FILENAME)
             except FileNotFoundError:
                 pass
 
             # Call the function with a remote file
             with self.assertRaises(SystemExit):
-                get_xml_data("http://example.com/", ".", "test.xml")
+                get_xml_data(TEST_EXAMPLE_URL, ".", TEST_XML_FILENAME)
 
     @patch('requests.get')
     def test_get_xml_data_request_failure(self, mock_get):
@@ -135,13 +141,13 @@ class TestParamDocsUpdate(unittest.TestCase):
 
         # Remove the test.xml file if it exists
         try:
-            os.remove("test.xml")
+            os.remove(TEST_XML_FILENAME)
         except FileNotFoundError:
             pass
 
         # Call the function with a remote file
         with self.assertRaises(SystemExit):
-            get_xml_data("http://example.com/", ".", "test.xml")
+            get_xml_data(TEST_EXAMPLE_URL, ".", TEST_XML_FILENAME)
 
     @patch('requests.get')
     def test_get_xml_data_valid_xml(self, mock_get):
@@ -150,7 +156,7 @@ class TestParamDocsUpdate(unittest.TestCase):
         mock_get.return_value.text = "<root></root>"
 
         # Call the function with a remote file
-        result = get_xml_data("http://example.com/", ".", "test.xml")
+        result = get_xml_data(TEST_EXAMPLE_URL, ".", TEST_XML_FILENAME)
 
         # Check the result
         self.assertIsInstance(result, ET.Element)
@@ -163,13 +169,13 @@ class TestParamDocsUpdate(unittest.TestCase):
 
         # Remove the test.xml file if it exists
         try:
-            os.remove("test.xml")
+            os.remove(TEST_XML_FILENAME)
         except FileNotFoundError:
             pass
 
         # Call the function with a remote file
         with self.assertRaises(ET.ParseError):
-            get_xml_data("http://example.com/", ".", "test.xml")
+            get_xml_data(TEST_EXAMPLE_URL, ".", TEST_XML_FILENAME)
 
     @patch('requests.get')
     @patch('os.path.isfile')
@@ -181,13 +187,13 @@ class TestParamDocsUpdate(unittest.TestCase):
 
         # Remove the test.xml file if it exists
         try:
-            os.remove("test.xml")
+            os.remove(TEST_XML_FILENAME)
         except FileNotFoundError:
             pass
 
         # Call the function with a local file
         with self.assertRaises(FileNotFoundError):
-            get_xml_data("/path/to/local/file/", ".", "test.xml")
+            get_xml_data("/path/to/local/file/", ".", TEST_XML_FILENAME)
 
     @patch('requests.get')
     def test_get_xml_data_network_issue(self, mock_get):
@@ -196,7 +202,7 @@ class TestParamDocsUpdate(unittest.TestCase):
 
         # Call the function with a remote file
         with self.assertRaises(SystemExit):
-            get_xml_data("http://example.com/", ".", "test.xml")
+            get_xml_data(TEST_EXAMPLE_URL, ".", TEST_XML_FILENAME)
 
     def test_remove_prefix(self):
         # Test case 1: Normal operation
@@ -229,9 +235,9 @@ class TestParamDocsUpdate(unittest.TestCase):
 
     def test_create_doc_dict(self):
         # Mock XML data
-        xml_data = '''
+        xml_data = f'''
         <root>
-            <param name="PARAM1" humanName="Param 1" documentation="Documentation for Param 1">
+            <param name="PARAM1" humanName="{TEST_PARAM1_NAME}" documentation="{TEST_PARAM1_DOC}">
                 <field name="Field1">Value1</field>
                 <field name="Field2">Value2</field>
                 <values>
@@ -254,8 +260,8 @@ class TestParamDocsUpdate(unittest.TestCase):
         # Expected output
         expected_output = {
             "PARAM1": {
-                "humanName": "Param 1",
-                "documentation": ["Documentation for Param 1"],
+                "humanName": TEST_PARAM1_NAME,
+                "documentation": [TEST_PARAM1_DOC],
                 "fields": {"Field1": "Value1", "Field2": "Value2"},
                 "values": {"Code1": "Value1", "Code2": "Value2"}
             },
@@ -320,8 +326,8 @@ class TestParamDocsUpdate(unittest.TestCase):
         updated_content = pathlib.Path(self.temp_file.name).read_text(encoding="utf-8")
 
         # Check if the file has been updated correctly
-        self.assertIn("Param 1", updated_content)
-        self.assertIn("Documentation for Param 1", updated_content)
+        self.assertIn(TEST_PARAM1_NAME, updated_content)
+        self.assertIn(TEST_PARAM1_DOC, updated_content)
         self.assertIn("Field1: Value1", updated_content)
         self.assertIn("Field2: Value2", updated_content)
         self.assertIn("Code1: Value1", updated_content)
@@ -457,9 +463,9 @@ PARAM_1\t100
     @patch('logging.Logger.info')
     def test_print_read_only_params(self, mock_info):
         # Mock XML data
-        xml_data = '''
+        xml_data = f'''
         <root>
-            <param name="PARAM1" humanName="Param 1" documentation="Documentation for Param 1">
+            <param name="PARAM1" humanName="{TEST_PARAM1_NAME}" documentation="{TEST_PARAM1_DOC}">
                 <field name="ReadOnly">True</field>
                 <field name="Field1">Value1</field>
                 <field name="Field2">Value2</field>

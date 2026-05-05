@@ -88,6 +88,54 @@ def _depends_on_vehicle(bld, source_node):
 
     return _depends_on_vehicle_cache[path]
 
+def _get_library_dir_and_wildcard(bld, library):
+    """Extract library directory and wildcard pattern."""
+    if library.find('*') != -1:
+        library_dir = bld.srcnode.find_dir('.')
+        wildcard = library
+    else:
+        library_dir = bld.srcnode.find_dir('libraries/%s' % library)
+        wildcard = ap.SOURCE_EXTS + UTILITY_SOURCE_EXTS
+    return library_dir, wildcard
+
+def _get_library_sources(bld, library, library_dir, wildcard):
+    """Get all source files for a library including extra sources."""
+    src = library_dir.ant_glob(wildcard)
+    
+    if library in bld.env.AP_LIB_EXTRA_SOURCES:
+        for s in bld.env.AP_LIB_EXTRA_SOURCES[library]:
+            src.append(bld.bldnode.find_or_declare(os.path.join('libraries', library, s)))
+    
+    return src
+
+def _create_common_task_generator(bld, library, src):
+    """Create common task generator for library."""
+    kw = dict(bld.env.AP_LIBRARIES_OBJECTS_KW)
+    kw['features'] = kw.get('features', []) + ['ap_library_object']
+    kw.update(
+        name=_common_tgen_name(library),
+        source=[s for s in src if not _depends_on_vehicle(bld, s)],
+        idx=0,
+    )
+    bld.objects(**kw)
+
+def _create_vehicle_task_generator(bld, library, vehicle, src):
+    """Create vehicle-specific task generator for library."""
+    source = [s for s in src if _depends_on_vehicle(bld, s)]
+    
+    if not source:
+        return
+    
+    kw = dict(bld.env.AP_LIBRARIES_OBJECTS_KW)
+    kw['features'] = kw.get('features', []) + ['ap_library_object']
+    kw.update(
+        name=_vehicle_tgen_name(library, vehicle),
+        source=source,
+        defines=ap.get_legacy_defines(vehicle, bld),
+        idx=_vehicle_index(vehicle),
+    )
+    bld.objects(**kw)
+
 @conf
 def ap_library(bld, library, vehicle):
     try:
@@ -103,50 +151,18 @@ def ap_library(bld, library, vehicle):
     if common_tg and vehicle_tg:
         return
 
-    if library.find('*') != -1:
-        # allow for wildcard patterns, used for submodules without direct waf support
-        library_dir = bld.srcnode.find_dir('.')
-        wildcard = library
-    else:
-        library_dir = bld.srcnode.find_dir('libraries/%s' % library)
-        wildcard = ap.SOURCE_EXTS + UTILITY_SOURCE_EXTS
+    library_dir, wildcard = _get_library_dir_and_wildcard(bld, library)
 
     if not library_dir:
         bld.fatal('ap_library: %s not found' % library)
 
-    src = library_dir.ant_glob(wildcard)
-
-    # allow for dynamically generated sources in a library that inherit the
-    # dependencies and includes
-    if library in bld.env.AP_LIB_EXTRA_SOURCES:
-        for s in bld.env.AP_LIB_EXTRA_SOURCES[library]:
-            src.append(bld.bldnode.find_or_declare(os.path.join('libraries', library, s)))
+    src = _get_library_sources(bld, library, library_dir, wildcard)
 
     if not common_tg:
-        kw = dict(bld.env.AP_LIBRARIES_OBJECTS_KW)
-        kw['features'] = kw.get('features', []) + ['ap_library_object']
-        kw.update(
-            name=_common_tgen_name(library),
-            source=[s for s in src if not _depends_on_vehicle(bld, s)],
-            idx=0,
-        )
-        bld.objects(**kw)
+        _create_common_task_generator(bld, library, src)
 
     if not vehicle_tg:
-        source = [s for s in src if _depends_on_vehicle(bld, s)]
-
-        if not source:
-            return
-
-        kw = dict(bld.env.AP_LIBRARIES_OBJECTS_KW)
-        kw['features'] = kw.get('features', []) + ['ap_library_object']
-        kw.update(
-            name=_vehicle_tgen_name(library, vehicle),
-            source=source,
-            defines=ap.get_legacy_defines(vehicle, bld),
-            idx=_vehicle_index(vehicle),
-        )
-        bld.objects(**kw)
+        _create_vehicle_task_generator(bld, library, vehicle, src)
 
 @before_method('process_use')
 @feature('cxxstlib')

@@ -65,6 +65,33 @@ def fit_batt(data):
         sys.exit(1)
     return p
 
+def is_valid_bat_message(msg):
+    '''Check if message is a valid BAT message for the specified battery index'''
+    if msg.get_type() != 'BAT':
+        return False
+    
+    inst = getattr(msg, 'Inst', None)
+    instance = getattr(msg, 'Instance', None)
+    
+    if inst != args.batidx - 1 and instance != args.batidx - 1:
+        return False
+    
+    if msg.VoltR <= 1:
+        return False
+    
+    return True
+
+def should_skip_sample(voltR, last_voltR, dt):
+    '''Determine if a sample should be skipped based on voltage and time delta'''
+    if last_voltR is not None and voltR > last_voltR:
+        return True
+    
+    if dt < 0.5:
+        # 2Hz data is plenty
+        return True
+    
+    return False
+
 def ExtractDataLog(logfile):
     '''find battery fit parameters from a log file'''
     print("Processing log %s" % logfile)
@@ -80,32 +107,29 @@ def ExtractDataLog(logfile):
         if msg is None:
             break
 
-        if (
-            msg.get_type() == 'BAT'
-            and (getattr(msg, 'Inst', None) == args.batidx - 1
-                 or getattr(msg, 'Instance', None) == args.batidx - 1)
-            and msg.VoltR > 1
-        ):
-            current = msg.Curr
-            voltR = msg.VoltR
-            if last_voltR is not None and voltR > last_voltR:
-                continue
-            last_voltR = voltR
-            power = current*voltR
-            t = msg.TimeUS*1.0e-6
+        if not is_valid_bat_message(msg):
+            continue
 
-            if last_t is None:
-                last_t = t
-                continue
+        current = msg.Curr
+        voltR = msg.VoltR
+        power = current*voltR
+        t = msg.TimeUS*1.0e-6
 
-            dt = t - last_t
-            if dt < 0.5:
-                # 2Hz data is plenty
-                continue
+        if last_t is None:
             last_t = t
-            Wh_total += (power*dt)/3600.0
+            last_voltR = voltR
+            continue
 
-            data.append((voltR,Wh_total))
+        dt = t - last_t
+        
+        if should_skip_sample(voltR, last_voltR, dt):
+            continue
+        
+        last_voltR = voltR
+        last_t = t
+        Wh_total += (power*dt)/3600.0
+
+        data.append((voltR,Wh_total))
 
     if len(data) == 0:
         print("No data found")

@@ -29,6 +29,9 @@ Example::
 
 from waflib.Configure import conf
 
+# Constants
+DISABLED_FOR_STATIC_BUILD = 'disabled for static build'
+
 @conf
 def ap_common_checks(cfg):
     cfg.check(
@@ -227,7 +230,7 @@ def check_lttng(cfg, env):
         return False
     if cfg.env.STATIC_LINKING:
         # lttng-ust depends on libdl which means it can't be used in a static build
-        cfg.msg("Checking for 'lttng-ust':", 'disabled for static build', color='YELLOW')
+        cfg.msg("Checking for 'lttng-ust':", DISABLED_FOR_STATIC_BUILD, color='YELLOW')
         return False
 
     return check_package(cfg, env, 'lttng-ust')
@@ -236,7 +239,7 @@ def check_lttng(cfg, env):
 def check_libiio(cfg, env):
     if cfg.env.STATIC_LINKING:
         # libiio depends on libdl which means it can't be used in a static build
-        cfg.msg("Checking for 'libiio':", 'disabled for static build', color='YELLOW')
+        cfg.msg("Checking for 'libiio':", DISABLED_FOR_STATIC_BUILD, color='YELLOW')
         return False
     if cfg.options.disable_libiio:
         cfg.msg("Checking for 'libiio':", 'disabled', color='YELLOW')
@@ -248,7 +251,7 @@ def check_libiio(cfg, env):
 def check_libdl(cfg, env):
     if cfg.env.STATIC_LINKING:
         # using loadable modules for a static build is not recommended
-        cfg.msg("Checking for 'libdl':", 'disabled for static build', color='YELLOW')
+        cfg.msg("Checking for 'libdl':", DISABLED_FOR_STATIC_BUILD, color='YELLOW')
         return False
     ret = cfg.check(compiler='cxx', lib='dl', mandatory=False, global_define=True, define_name='HAVE_LIBDL')
     if ret:
@@ -301,4 +304,3 @@ def check_SFML_Audio(cfg, env):
             return False
     env.LIB += libs
     return True
-

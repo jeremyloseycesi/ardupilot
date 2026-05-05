@@ -25,6 +25,9 @@ import hal_common
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), '../../libraries/AP_HAL_ESP32/hwdef/scripts'))
 import esp32_hwdef
 
+# Define constant for duplicated literal
+ESP_IDF_INCLUDES_LIST = 'esp-idf_build/includes.list'
+
 def configure(cfg):
     mcu_esp32s3 = True if (cfg.variant[0:7] == "esp32s3") else False
     target = "esp32s3" if mcu_esp32s3 else "esp32"
@@ -53,7 +56,7 @@ def configure(cfg):
     #Check if esp-idf env are loaded, or load it
     try:
         env.IDF = os.environ['IDF_PATH']
-    except:
+    except KeyError:
         env.IDF = cfg.srcnode.abspath()+"/modules/esp_idf"
     print("USING EXPRESSIF IDF:"+str(env.IDF))
 
@@ -120,7 +123,7 @@ def pre_build(self):
             cmake_bld='esp-idf_build',
             )
 
-    esp_idf_showinc = esp_idf.build('showinc', target='esp-idf_build/includes.list')
+    esp_idf_showinc = esp_idf.build('showinc', target=ESP_IDF_INCLUDES_LIST)
 
     # task to delete the sdkconfig (thereby causing it to be regenerated) when
     # the .defaults changes. it uses a stamp to find the sdkconfig. changing
@@ -140,14 +143,14 @@ def pre_build(self):
     class load_generated_includes(Task.Task):
         """After includes.list generated include it in env"""
         always_run = True
-        def run(tsk):
-            bld = tsk.generator.bld
-            includes = bld.bldnode.find_or_declare('esp-idf_build/includes.list').read().split()
+        def run(self):
+            bld = self.generator.bld
+            includes = bld.bldnode.find_or_declare(ESP_IDF_INCLUDES_LIST).read().split()
             #print(includes)
             bld.env.prepend_value('INCLUDES', includes)
 
     tsk = load_generated_includes(env=self.env)
-    tsk.set_inputs(self.path.find_resource('esp-idf_build/includes.list'))
+    tsk.set_inputs(self.path.find_resource(ESP_IDF_INCLUDES_LIST))
     self.add_to_group(tsk)
 
 @feature('esp32_ap_program')

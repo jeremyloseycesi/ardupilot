@@ -154,6 +154,22 @@ def split_into_lines(string_to_split: str, maximum_line_length: int) -> List[str
     return [line.rstrip() for line in doc_lines]
 
 
+def combine_units_and_unit_text(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Combines Units and UnitText fields into a single element.
+
+    Args:
+        fields (Dict[str, Any]): The fields dictionary.
+
+    Returns:
+        Dict[str, Any]: The modified fields dictionary.
+    """
+    if "Units" in fields and "UnitText" in fields:
+        fields["Units"] = f"{fields['Units']} ({fields['UnitText']})"
+        del fields['UnitText']
+    return fields
+
+
 def create_doc_dict(root: ET.Element, vehicle_type: str) -> Dict[str, Any]:
     """
     Create a dictionary of parameter documentation from the root element of the parsed XML data.
@@ -179,13 +195,7 @@ def create_doc_dict(root: ET.Element, vehicle_type: str) -> Dict[str, Any]:
         # the values are the text content of the "field" sub-elements
         fields = {field.get("name"): field.text for field in param.findall("field")}
         # if Units and UnitText exist, combine them into a single element
-        delete_unit_text = False
-        for key, value in fields.items():
-            if key == "Units" and "UnitText" in fields:
-                fields[key] = f"{value} ({fields['UnitText']})"
-                delete_unit_text = True
-        if delete_unit_text:
-            del fields['UnitText']
+        fields = combine_units_and_unit_text(fields)
         # the keys are the "code" attribute of the "values/value" sub-elements
         # the values are the text content of the "values/value" sub-elements
         values = {value.get("code"): value.text for value in param.findall("values/value")}
@@ -203,6 +213,60 @@ def create_doc_dict(root: ET.Element, vehicle_type: str) -> Dict[str, Any]:
     return doc
 
 
+def calculate_column_layout(strings: List[str], max_width: int, max_columns: int) -> Tuple[int, int, int]:
+    """
+    Calculates the optimal column layout for formatting strings.
+
+    Args:
+        strings (List[str]): The list of strings to format.
+        max_width (int): The maximum width for all columns.
+        max_columns (int): The maximum number of columns.
+
+    Returns:
+        Tuple[int, int, int]: A tuple of (num_cols, col_width, num_rows).
+    """
+    max_len = max(len(s) for s in strings)
+    
+    # Determine the number of columns
+    num_cols = 1
+    for cols in range(max_columns, 0, -1):
+        if len(strings) // cols > 5 and (max_len + 2) * cols < max_width:
+            num_cols = cols
+            break
+    
+    col_width = max_width // num_cols
+    num_rows = (len(strings) + num_cols - 1) // num_cols
+    
+    return num_cols, col_width, num_rows
+
+
+def format_row(strings: List[str], row_index: int, num_cols: int, num_rows: int, col_width: int) -> str:
+    """
+    Formats a single row of strings into columns.
+
+    Args:
+        strings (List[str]): The list of strings to format.
+        row_index (int): The index of the row to format.
+        num_cols (int): The number of columns.
+        num_rows (int): The number of rows.
+        col_width (int): The width of each column.
+
+    Returns:
+        str: The formatted row string.
+    """
+    row = []
+    for i in range(num_cols):
+        string_index = i * num_rows + row_index
+        if string_index < len(strings):
+            is_last_col = i == num_cols - 1
+            has_next_col_data = (i + 1) * num_rows + row_index < len(strings)
+            if is_last_col or not has_next_col_data:
+                row.append(strings[string_index])
+            else:
+                row.append(strings[string_index].ljust(col_width))
+    return " ".join(row)
+
+
 def format_columns(values: Dict[str, Any], max_width: int = 105, max_columns: int = 4) -> List[str]:
     """
     Formats a dictionary of values into column-major horizontally aligned columns.
@@ -218,34 +282,15 @@ def format_columns(values: Dict[str, Any], max_width: int = 105, max_columns: in
     # Convert the dictionary into a list of strings
     strings = [f"{k}: {v}" for k, v in values.items()]
 
-    if (not strings) or (len(strings) == 0):
+    if not strings:
         return []
 
-    # Calculate the maximum length of the strings
-    max_len = max(len(s) for s in strings)
-
-    # Determine the number of columns
-    # Column distribution will only happen if it results in more than 5 rows
-    # The strings will be distributed evenly across up-to max_columns columns.
-    for num_cols in range(max_columns, 0, -1):
-        if len(strings) // num_cols > 5 and (max_len + 2) * num_cols < max_width:
-            break
-
-    # Calculate the column width
-    col_width = max_width // num_cols
-
-    num_rows = (len(strings) + num_cols - 1) // num_cols
+    num_cols, col_width, num_rows = calculate_column_layout(strings, max_width, max_columns)
 
     formatted_strings = []
     for j in range(num_rows):
-        row = []
-        for i in range(num_cols):
-            if i*num_rows + j < len(strings):
-                if i < num_cols - 1 and ((i+1)*num_rows + j < len(strings)):
-                    row.append(strings[i*num_rows + j].ljust(col_width))
-                else:
-                    row.append(strings[i*num_rows + j])
-        formatted_strings.append(" ".join(row))
+        formatted_row = format_row(strings, j, num_cols, num_rows, col_width)
+        formatted_strings.append(formatted_row)
 
     return formatted_strings
 
@@ -298,6 +343,150 @@ def extract_parameter_name_and_validate(line: str, filename: str, line_nr: int) 
     return param_name
 
 
+def get_param_files(target: str) -> List[str]:
+    """
+    Gets the list of parameter files to process.
+
+    Args:
+        target (str): The target file or directory.
+
+    Returns:
+        List[str]: The list of parameter files.
+    """
+    if os.path.isfile(target):
+        return [target]
+    if os.path.isdir(target):
+        return glob.glob(os.path.join(target, "*.param")) + glob.glob(os.path.join(target, "*.parm"))
+    raise ValueError(f"Target '{target}' is neither a file nor a directory.")
+
+
+def sort_lines(lines: List[str], sort_type: str) -> List[str]:
+    """
+    Sorts the lines based on the sort type.
+
+    Args:
+        lines (List[str]): The lines to sort.
+        sort_type (str): The type of sorting to apply.
+
+    Returns:
+        List[str]: The sorted lines.
+    """
+    if sort_type == "missionplanner":
+        return sorted(lines, key=missionplanner_sort)
+    if sort_type == "mavproxy":
+        return sorted(lines, key=extract_parameter_name)
+    return lines
+
+
+def format_parameter_documentation(data: Dict[str, Any]) -> str:
+    """
+    Formats parameter documentation from a dictionary.
+
+    Args:
+        data (Dict[str, Any]): The parameter documentation data.
+
+    Returns:
+        str: The formatted documentation string.
+    """
+    prefix_parts = [f"{data['humanName']}"]
+    prefix_parts += data["documentation"]
+    for key, value in data["fields"].items():
+        prefix_parts.append(f"{key}: {value}")
+    prefix_parts += format_columns(data["values"])
+    return "\n# ".join(prefix_parts)
+
+
+def process_parameter_line(line: str, param_file: str, line_nr: int, doc: Dict[str, Any],
+                           is_first_param: bool) -> Tuple[List[str], bool, str]:
+    """
+    Processes a single parameter line and returns the formatted output.
+
+    Args:
+        line (str): The parameter line to process.
+        param_file (str): The name of the parameter file.
+        line_nr (int): The line number.
+        doc (Dict[str, Any]): The parameter documentation dictionary.
+        is_first_param (bool): Whether this is the first parameter in the file.
+
+    Returns:
+        Tuple[List[str], bool, str]: A tuple of (new_lines, is_documented, param_name).
+    """
+    param_name = extract_parameter_name_and_validate(line, param_file, line_nr)
+    new_lines = []
+    is_documented = False
+
+    if param_name in doc:
+        doc_text = format_parameter_documentation(doc[param_name])
+        if not is_first_param:
+            new_lines.append("\n")
+        new_lines.append(f"# {doc_text}\n{line}\n")
+        is_documented = True
+    else:
+        new_lines.append(f"{line}\n")
+
+    return new_lines, is_documented, param_name
+
+
+def process_param_file(param_file: str, doc: Dict[str, Any], sort_type: str) -> None:
+    """
+    Processes a single parameter file.
+
+    Args:
+        param_file (str): The path to the parameter file.
+        doc (Dict[str, Any]): The parameter documentation dictionary.
+        sort_type (str): The type of sorting to apply.
+    """
+    with open(param_file, "r", encoding="utf-8") as file:
+        lines = file.readlines()
+
+    new_lines = []
+    total_params = 0
+    documented_params = 0
+    undocumented_params = []
+    is_first_param_in_file = True
+
+    lines = sort_lines(lines, sort_type)
+
+    for n, line in enumerate(lines, start=1):
+        line = line.strip()
+        if not line.startswith("#") and line:
+            param_lines, is_documented, param_name = process_parameter_line(
+                line, param_file, n, doc, is_first_param_in_file
+            )
+            new_lines.extend(param_lines)
+            total_params += 1
+            if is_documented:
+                documented_params += 1
+            else:
+                undocumented_params.append(param_name)
+            is_first_param_in_file = False
+
+    log_processing_results(param_file, total_params, documented_params, undocumented_params)
+
+    with open(param_file, "w", encoding="utf-8") as file:
+        file.writelines(new_lines)
+
+
+def log_processing_results(param_file: str, total_params: int, documented_params: int,
+                           undocumented_params: List[str]) -> None:
+    """
+    Logs the results of processing a parameter file.
+
+    Args:
+        param_file (str): The path to the parameter file.
+        total_params (int): The total number of parameters.
+        documented_params (int): The number of documented parameters.
+        undocumented_params (List[str]): The list of undocumented parameter names.
+    """
+    if total_params == documented_params:
+        logging.info("Read file %s with %d parameters, all got documented",
+                     param_file, total_params)
+    else:
+        logging.warning("Read file %s with %d parameters, but only %s of which got documented",
+                        param_file, total_params, documented_params)
+        logging.warning("No documentation found for: %s", ", ".join(undocumented_params))
+
+
 def update_parameter_documentation(doc: Dict[str, Any], target: str = '.', sort_type: str = 'none') -> None:
     """
     Updates the parameter documentation in the target file or in all *.param,*.parm files of the target directory.
@@ -315,72 +504,10 @@ def update_parameter_documentation(doc: Dict[str, Any], target: str = '.', sort_
         sort_type (str, optional): The type of sorting to apply to the parameters.
                                    Can be 'none', 'missionplanner', or 'mavproxy'. Defaults to 'none'.
     """
-    # Check if the target is a file or a directory
-    if os.path.isfile(target):
-        # If it's a file, process only that file
-        param_files = [target]
-    elif os.path.isdir(target):
-        # If it's a directory, process all .param and .parm files in that directory
-        param_files = glob.glob(os.path.join(target, "*.param")) \
-                    + glob.glob(os.path.join(target, "*.parm"))
-    else:
-        raise ValueError(f"Target '{target}' is neither a file nor a directory.")
+    param_files = get_param_files(target)
 
-    # Iterate over all the target ArduPilot parameter files
     for param_file in param_files:
-
-        # Read the entire file contents
-        with open(param_file, "r", encoding="utf-8") as file:
-            lines = file.readlines()
-
-        new_lines = []
-        total_params = 0
-        documented_params = 0
-        undocumented_params = []
-        is_first_param_in_file = True  # pylint: disable=C0103
-        if sort_type == "missionplanner":
-            lines.sort(key=missionplanner_sort)
-        if sort_type == "mavproxy":
-            lines.sort(key=extract_parameter_name)
-        for n, line in enumerate(lines, start=1):
-            line = line.strip()
-            if not line.startswith("#") and line:
-                param_name = extract_parameter_name_and_validate(line, param_file, n)
-
-                if param_name in doc:
-                    # If the parameter name is in the dictionary,
-                    #  prefix the line with comment derived from the dictionary element
-                    data = doc[param_name]
-                    prefix_parts = [
-                        f"{data['humanName']}",
-                    ]
-                    prefix_parts += data["documentation"]
-                    for key, value in data["fields"].items():
-                        prefix_parts.append(f"{key}: {value}")
-                    prefix_parts += format_columns(data["values"])
-                    doc_text = "\n# ".join(prefix_parts)  # pylint: disable=C0103
-                    if not is_first_param_in_file:
-                        new_lines.append("\n")
-                    new_lines.append(f"# {doc_text}\n{line}\n")
-                    documented_params += 1
-                else:
-                    # If the parameter name is in not the dictionary, copy the parameter line 1-to-1
-                    new_lines.append(f"{line}\n")
-                    undocumented_params.append(param_name)
-                total_params += 1
-                is_first_param_in_file = False
-
-        if total_params == documented_params:
-            logging.info("Read file %s with %d parameters, all got documented",
-                         param_file, total_params)
-        else:
-            logging.warning("Read file %s with %d parameters, but only %s of which got documented",
-                            param_file, total_params, documented_params)
-            logging.warning("No documentation found for: %s", ", ".join(undocumented_params))
-
-        # Write the new file contents to the file
-        with open(param_file, "w", encoding="utf-8") as file:
-            file.writelines(new_lines)
+        process_param_file(param_file, doc, sort_type)
 
 
 def print_read_only_params(doc):

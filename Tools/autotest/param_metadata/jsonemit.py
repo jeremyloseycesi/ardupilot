@@ -26,6 +26,77 @@ class JSONEmit(Emit):
                 json_object[key.strip()] = description.strip()
         return json_object
 
+    def _extract_param_metadata(self, param):
+        """Extract display name, description, and user type from param."""
+        param_json = {}
+        
+        if hasattr(param, 'DisplayName'):
+            param_json['displayName'] = param.DisplayName
+        
+        if hasattr(param, 'Description'):
+            param_json['description'] = param.Description
+        
+        if hasattr(param, 'User'):
+            param_json['user'] = param.User
+        
+        return param_json
+
+    def _clean_param_name(self, param):
+        """Get param name and remove it from param dict."""
+        name = param.__dict__.pop('name')
+        if ':' in name:
+            name = name.split(':')[1]
+        return name
+
+    def _remove_unwanted_keys(self, param):
+        """Remove unwanted keys from param dictionary."""
+        for key in list(param.__dict__.keys()):
+            if not self.should_emit_field(param, key):
+                param.__dict__.pop(key)
+        
+        for key in 'real_path', 'SortValues', '__field_text':
+            try:
+                param.__dict__.pop(key)
+            except KeyError:
+                pass
+
+    def _extract_range(self, param):
+        """Extract and parse range information from param."""
+        range_json = {}
+        if 'Range' in param.__dict__:
+            range_values = param.__dict__['Range'].split(' ')
+            range_json['low'] = range_values[0]
+            range_json['high'] = range_values[1]
+            param.__dict__.pop('Range')
+        return range_json
+
+    def _extract_special_fields(self, param):
+        """Extract bitmask and values fields from param."""
+        bitmask_json = self.jsonFromKeyList('Bitmask', param.__dict__)
+        if bitmask_json:
+            param.__dict__.pop('Bitmask')
+        
+        values_json = self.jsonFromKeyList('Values', param.__dict__)
+        if values_json:
+            param.__dict__.pop('Values')
+        
+        return bitmask_json, values_json
+
+    def _build_param_content(self, param, range_json, bitmask_json, values_json):
+        """Build the final parameter content dictionary."""
+        content = param.__dict__
+        
+        if range_json:
+            content['Range'] = range_json
+        
+        if bitmask_json:
+            content['Bitmask'] = bitmask_json
+        
+        if values_json:
+            content['Values'] = values_json
+        
+        return content
+
     def emit(self, g):
         content = {}
 
@@ -38,73 +109,24 @@ class JSONEmit(Emit):
         for param in g.params:
             if not self.should_emit_param(param):
                 continue
-            param_json = {}
 
-            # Get display name
-            if hasattr(param, 'DisplayName'):
-                 # i.e. ArduPlane (ArduPlane:FOOPARM)
-                param_json['displayName'] = param.DisplayName
+            # Extract metadata
+            param_json = self._extract_param_metadata(param)
 
-            # Get description
-            if hasattr(param, 'Description'):
-                param_json['description'] = param.Description
+            # Get and clean param name
+            name = self._clean_param_name(param)
 
-            # Get user type
-            if hasattr(param, 'User'):
-                 # i.e. Standard or Advanced
-                param_json['user'] = param.User
+            # Remove unwanted keys
+            self._remove_unwanted_keys(param)
 
-            # Get param name and and remove key
-            name = param.__dict__.pop('name')
-            if ':' in name:
-                name = name.split(':')[1]
+            # Extract range information
+            range_json = self._extract_range(param)
 
-            # Remove various unwanted keys
-            for key in list(param.__dict__.keys()):
-                if not self.should_emit_field(param, key):
-                    param.__dict__.pop(key)
-            for key in 'real_path', 'SortValues', '__field_text':
-                try:
-                    param.__dict__.pop(key)
-                except KeyError:
-                    pass
+            # Extract bitmask and values
+            bitmask_json, values_json = self._extract_special_fields(param)
 
-            # Remove __field_text key
-            if '__field_text' in param.__dict__:
-                param.__dict__.pop('__field_text')
-
-            # Get range section if available
-            range_json = {}
-            if 'Range' in param.__dict__:
-                range = param.__dict__['Range'].split(' ')
-                range_json['low'] = range[0]
-                range_json['high'] = range[1]
-                param.__dict__.pop('Range')
-
-            # Get bitmask section if available
-            bitmask_json = self.jsonFromKeyList('Bitmask', param.__dict__)
-            if(bitmask_json):
-                param.__dict__.pop('Bitmask')
-
-            # get value section if availables
-            values_json = self.jsonFromKeyList('Values', param.__dict__)
-            if(values_json):
-                param.__dict__.pop('Values')
-
-            # Set actual content
-            content[name] = param.__dict__
-
-            # Set range if available
-            if(range_json):
-                content[name]['Range'] = range_json
-
-            # Set bitmask if available
-            if(bitmask_json):
-                content[name]['Bitmask'] = bitmask_json
-
-            # Set values if available
-            if(values_json):
-                content[name]['Values'] = values_json
+            # Build final content
+            content[name] = self._build_param_content(param, range_json, bitmask_json, values_json)
 
         # Update main content with actual content
         for key in content:

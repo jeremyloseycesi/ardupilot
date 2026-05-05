@@ -25,6 +25,8 @@ args = parser.parse_args()
 
 os.environ['PYTHONUNBUFFERED'] = '1'
 
+WAF_COMMAND = "./waf"
+
 failed_boards = set()
 
 def run_program(cmd_list):
@@ -41,13 +43,13 @@ def build_board(board):
     if args.debug:
         print("Building with debug symbols")
         configure_args.append("--debug")
-    if not run_program(["./waf", "configure"] + configure_args):
+    if not run_program([WAF_COMMAND, "configure"] + configure_args):
         return False
     if args.configure_only:
         return True
-    if not args.noclean and not run_program(["./waf", "clean"]):
+    if not args.noclean and not run_program([WAF_COMMAND, "clean"]):
         return False
-    if not run_program(["./waf", "AP_Periph"]):
+    if not run_program([WAF_COMMAND, "AP_Periph"]):
         return False
     return True
 
@@ -67,4 +69,3 @@ if len(failed_boards):
     print("Failed boards: %s" % list(failed_boards))
 else:
     print("No failed builds")
-

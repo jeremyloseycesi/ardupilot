@@ -71,33 +71,48 @@ def text(label, text=''):
             label
         ))
 
-def print_table(summary_data_list, header):
+def _format_cell_value(data):
+    """Helper function to format cell value."""
+    if data is None:
+        return "Not Applicable"
+    return str(data)
+
+def _calculate_max_widths(summary_data_list, header):
+    """Helper function to calculate maximum column widths."""
     max_widths = []
     table = [[] for _ in range(len(summary_data_list))]
-
-    header_row = []
+    
     for h in header:
         txt = header_text.get(h, h)
-        header_row.append(txt)
         max_width = len(txt)
+        
         for i, row_data in enumerate(summary_data_list):
             data = row_data.get(h, '-')
-
-            # Output if a piece of reporting data is not applicable, example: free_flash in SITL
-            if data is None:
-                data = "Not Applicable"
-
-            txt = str(data)
+            txt = _format_cell_value(data)
             table[i].append(txt)
-
+            
             w = len(txt)
             if w > max_width:
                 max_width = w
         max_widths.append(max_width)
+    
+    return max_widths, table
+
+def _create_header_row(header, max_widths, sep):
+    """Helper function to create header row."""
+    header_row = []
+    for h in header:
+        txt = header_text.get(h, h)
+        header_row.append(txt)
+    
+    fmts = ['{:<%d}' % w for w in max_widths]
+    return sep.join(fmts).format(*header_row)
+
+def print_table(summary_data_list, header):
+    max_widths, table = _calculate_max_widths(summary_data_list, header)
 
     sep = '  '
-    fmts = ['{:<%d}' % w for w in max_widths]
-    header_row = sep.join(fmts).format(*header_row)
+    header_row = _create_header_row(header, max_widths, sep)
     text(header_row)
 
     line = ('-' * len(sep)).join('-' * w for w in max_widths)
@@ -116,12 +131,10 @@ def print_table(summary_data_list, header):
         row = sep.join(fmts).format(*row)
         print(row)
 
-def _build_summary(bld):
-    Logs.info('')
-    text('BUILD SUMMARY')
-    text('Build directory: ', bld.bldnode.abspath())
-
+def _get_taskgens_list(bld):
+    """Helper function to get list of taskgens."""
     targets_suppressed = False
+    
     if bld.targets == '*':
         taskgens = bld.get_all_task_gen()
         if len(taskgens) > MAX_TARGETS and not bld.options.summary_all:
@@ -133,9 +146,14 @@ def _build_summary(bld):
             targets_suppressed = True
             targets = targets[:MAX_TARGETS]
         taskgens = [bld.get_tgen_by_name(t) for t in targets]
+    
+    return taskgens, targets_suppressed
 
+def _prepare_taskgens_and_nodes(taskgens):
+    """Helper function to prepare taskgens and extract nodes."""
     nodes = []
     filtered_taskgens = []
+    
     for tg in taskgens:
         if not hasattr(tg, 'build_summary'):
             tg.init_summary_data()
@@ -150,7 +168,16 @@ def _build_summary(bld):
 
         nodes.append(n)
         filtered_taskgens.append(tg)
-    taskgens = filtered_taskgens
+    
+    return filtered_taskgens, nodes
+
+def _build_summary(bld):
+    Logs.info('')
+    text('BUILD SUMMARY')
+    text('Build directory: ', bld.bldnode.abspath())
+
+    taskgens, targets_suppressed = _get_taskgens_list(bld)
+    taskgens, nodes = _prepare_taskgens_and_nodes(taskgens)
 
     if nodes:
         l = bld.size_summary(nodes)
@@ -170,16 +197,12 @@ def _build_summary(bld):
     if hasattr(bld, 'extra_build_summary'):
         bld.extra_build_summary(bld, sys.modules[__name__])
 
-# totals=True means relying on -t flag to give us a "(TOTALS)" output
-def _parse_size_output(s, s_all, totals=False):
-
-    # Get the size of .crash_log and .heap to remove them from .bss reporting as
-    # binutils size includes in bss the size of any section that has the ALLOC
-    # flag but neither CODE nor HAS_CONTENTS (as reported by objdump -h). also
-    # get external flash size if applicable.
+def _parse_section_sizes(s_all):
+    """Helper function to parse section sizes from objdump output."""
     crash_log_size = None
     heap_size = 0
     ext_flash_used = 0
+    
     if s_all is not None:
         lines = s_all.splitlines()[1:]
         for line in lines:
@@ -193,36 +216,44 @@ def _parse_size_output(s, s_all, totals=False):
                 row = line.strip().split()
                 if int(row[1]) > 0:
                     ext_flash_used = int(row[1])
+    
+    return crash_log_size, heap_size, ext_flash_used
+
+def _calculate_size_dict(row, crash_log_size, heap_size, ext_flash_used):
+    """Helper function to calculate size dictionary from row data."""
+    if crash_log_size is None:
+        size_bss = int(row[2])
+        size_free_flash = None
+    else:
+        size_bss = int(row[2]) - crash_log_size
+        size_free_flash = crash_log_size
+    
+    size_bss -= heap_size
+    
+    return dict(
+        size_text=int(row[0]),
+        size_data=int(row[1]),
+        size_bss=size_bss,
+        size_total=int(row[0]) + int(row[1]) - ext_flash_used,
+        size_free_flash=size_free_flash,
+        ext_flash_used=ext_flash_used if ext_flash_used else None,
+    )
+
+# totals=True means relying on -t flag to give us a "(TOTALS)" output
+def _parse_size_output(s, s_all, totals=False):
+    crash_log_size, heap_size, ext_flash_used = _parse_section_sizes(s_all)
 
     import re
     pattern = re.compile("^.*TOTALS.*$")
     lines = s.splitlines()[1:]
     l = []
+    
     for line in lines:
-      if pattern.match(line) or totals is False:
-        row = line.strip().split()
-
-        # check if crash_log wasn't found
-        # this will be the case for none arm boards: sitl, linux, etc.
-        if crash_log_size is None:
-            size_bss = int(row[2])
-            size_free_flash = None
-        else:
-            # BSS: remove the portion occupied by crash_log as the command `size binary.elf`
-            # reports BSS with crash_log included
-            size_bss = int(row[2]) - crash_log_size
-            size_free_flash = crash_log_size
-        size_bss -= heap_size # remove also-included default heap section size from bss
-
-        l.append(dict(
-            size_text=int(row[0]),
-            size_data=int(row[1]),
-            size_bss=size_bss,
-            # Total Flash Cost = Data + Text
-            size_total=int(row[0]) + int(row[1]) - ext_flash_used,
-            size_free_flash=size_free_flash,
-            ext_flash_used= ext_flash_used if ext_flash_used else None,
-        ))
+        if pattern.match(line) or totals is False:
+            row = line.strip().split()
+            size_dict = _calculate_size_dict(row, crash_log_size, heap_size, ext_flash_used)
+            l.append(size_dict)
+    
     return l
 
 @conf
@@ -262,7 +293,7 @@ def size_summary(bld, nodes):
             for i, data in enumerate(parsed):
                 try:
                     d.update(data)
-                except:
+                except Exception as e:
                     print("build summary debug: "+str(i)+"->"+str(data))
 
     return l

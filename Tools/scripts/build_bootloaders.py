@@ -26,6 +26,10 @@ args = parser.parse_args()
 
 os.environ['PYTHONUNBUFFERED'] = '1'
 
+# Constants
+WAF_EXECUTABLE = "./waf"
+CREATED_MESSAGE = "Created %s"
+
 failed_boards = set()
 
 def has_hwdef_bl(board):
@@ -103,11 +107,6 @@ def run_program(cmd_list):
 
 
 def build_board(board):
-    # do not attempt to build a bootloader for boards without hwdef-bl.dat
-    if not has_hwdef_bl(board):
-        print(f"Skipping {board}: no hwdef-bl.dat (no bootloader for this board)")
-        return True  # treat as success, since there is nothing to build
-
     configure_args = "--board %s --bootloader --no-submodule-update --Werror" % board
     configure_args = configure_args.split()
     if args.signing_key is not None:
@@ -119,11 +118,11 @@ def build_board(board):
     if args.debug_symbols:
         print("Building with debug symbols")
         configure_args.append("--debug-symbols")
-    if not run_program(["./waf", "configure"] + configure_args):
+    if not run_program([WAF_EXECUTABLE, "configure"] + configure_args):
         return False
-    if not run_program(["./waf", "clean"]):
+    if not run_program([WAF_EXECUTABLE, "clean"]):
         return False
-    if not run_program(["./waf", "bootloader"]):
+    if not run_program([WAF_EXECUTABLE, "bootloader"]):
         return False
     return True
 
@@ -153,13 +152,8 @@ if args.omit_ardupilot_keys:
     # If the user has requested to omit ardupilot keys, ensure it is forwarded to the make_secure_bl program
     additional_args.append("--omit-ardupilot-keys")
 
-# check that the user-supplied board pattern matches something; if not, warn and exit
-for board in board_list:
-    if not fnmatch.fnmatch(board, args.pattern):
-        continue
-    if not has_hwdef_bl(board):
-        print(f"Skipping {board}: no hwdef-bl.dat (no bootloader for this board)")
-        continue
+# Build only the boards that match the pattern and are buildable
+for board in matches_buildable:
     print("Building for %s" % board)
     if not build_board(board):
         failed_boards.add(board)
@@ -168,21 +162,21 @@ for board in board_list:
     hex_file = 'Tools/bootloaders/%s_bl.hex' % board
     elf_file = 'Tools/bootloaders/%s_bl.elf' % board
     shutil.copy('build/%s/bin/AP_Bootloader.bin' % board, bl_file)
-    print("Created %s" % bl_file)
+    print(CREATED_MESSAGE % bl_file)
     shutil.copy('build/%s/bootloader/AP_Bootloader' % board, elf_file)
-    print("Created %s" % elf_file)
+    print(CREATED_MESSAGE % elf_file)
     if args.signing_key is not None:
         print("Signing bootloader with %s" % ", ".join(args.signing_key))
-        if not run_program(["./Tools/scripts/signing/make_secure_bl.py", *additional_args, bl_file] + args.signing_key):
+        if not run_program(["./Tools/scripts/signing/make_secure_bl.py"] + additional_args + [bl_file] + args.signing_key):
             print("Failed to sign bootloader for %s" % board)
             sys.exit(1)
-        if not run_program(["./Tools/scripts/signing/make_secure_bl.py", *additional_args, elf_file] + args.signing_key):
+        if not run_program(["./Tools/scripts/signing/make_secure_bl.py"] + additional_args + [elf_file] + args.signing_key):
             print("Failed to sign ELF bootloader for %s" % board)
             sys.exit(1)
     if not run_program([sys.executable, "Tools/scripts/bin2hex.py", "--offset", "0x08000000", bl_file, hex_file]):
         failed_boards.add(board)
         continue
-    print("Created %s" % hex_file)
+    print(CREATED_MESSAGE % hex_file)
 
 if len(failed_boards):
     print("Failed boards: %s" % list(failed_boards))

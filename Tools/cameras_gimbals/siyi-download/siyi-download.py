@@ -53,6 +53,87 @@ def get_filelist_url(ip_address, media_type, dir_path):
     return f"http://{ip_address}:82/cgi-bin/media.cgi/api/v1/getmedialist?" + urlencode(params)
 
 
+# get list of directories from camera
+def get_directories(ip_address, media_type):
+    dir_list_url = get_dirlist_url(ip_address, media_type)
+    with urlopen(dir_list_url) as get_dir_url:
+        dir_dict = json.load(get_dir_url)
+
+        # check that the request succeeded
+        if not dir_dict['success']:
+            exit(prefix_str + "failed to get list of directories")
+
+        # check response includes 'data'
+        if 'data' not in dir_dict.keys():
+            exit(prefix_str + "could not get list of directories, no 'data' in response")
+        dir_dict_data = dir_dict['data']
+
+        # check response includes 'directories'
+        if 'directories' not in dir_dict_data.keys():
+            exit(prefix_str + "could not get list of directories, no 'directories' in response")
+        dir_dict_data_directories = dir_dict_data['directories']
+
+        # create list of directories from 'path' values
+        dir_list = []
+        for dir in dir_dict_data_directories:
+            if 'path' in dir.keys():
+                dir_list.append(dir['path'])
+        
+        return dir_list
+
+
+# get list of files in a directory
+def get_files_in_directory(ip_address, media_type, dir_path):
+    filenames_url = get_filelist_url(ip_address, media_type, dir_path)
+    with urlopen(filenames_url) as get_filenames_url:
+        filename_dict = json.load(get_filenames_url)
+
+        # check that the request succeeded
+        if not filename_dict['success']:
+            exit(prefix_str + "failed to get list of files")
+
+        # check response includes 'data'
+        if 'data' not in filename_dict.keys():
+            exit(prefix_str + "could not get list of files, no 'data' in response")
+        filename_dict_data = filename_dict['data']
+
+        # check response includes 'list'
+        if 'list' not in filename_dict_data.keys():
+            exit(prefix_str + "could not get list of files, no 'list' in response")
+        
+        return filename_dict_data['list']
+
+
+# download a single file from camera
+def download_single_file(ip_address, dest_dir, fileinfo):
+    if 'name' not in fileinfo.keys() or 'url' not in fileinfo.keys():
+        exit(prefix_str + "could not get list of files, no 'name' or 'url' in response")
+    
+    filename = fileinfo['name']
+    file_url = fileinfo['url']
+
+    # correct incorrect ip address in returned url
+    file_url_fixed = file_url.replace(ip_address_default, ip_address)
+
+    # download file
+    print(prefix_str + f"downloading {filename} from {file_url_fixed}")
+    dest_filename = os.path.join(dest_dir, filename)
+    try:
+        urlretrieve(file_url_fixed, dest_filename)
+    except (URLError, HTTPError) as e:
+        print(prefix_str + f"failed to download {filename}: {e}")
+
+
+# download files from a directory
+def download_files_from_directory(ip_address, media_type, dest_dir, dir_path):
+    file_list = get_files_in_directory(ip_address, media_type, dir_path)
+    print(prefix_str + f"{len(file_list)} files")
+
+    # download each file
+    for fileinfo in file_list:
+        download_single_file(ip_address, dest_dir, fileinfo)
+
+
 # download files from camera
 def download_files(ip_address, dest_dir):
 
@@ -62,70 +143,13 @@ def download_files(ip_address, dest_dir):
         # display output to user
         print(prefix_str + f"downloading {MEDIA_TYPE_STR[media_type]} files")
 
-        # download list of directories in JSON format
-        dir_list_url = get_dirlist_url(ip_address, media_type)
-        with urlopen(dir_list_url) as get_dir_url:
-            dir_dict = json.load(get_dir_url)
+        # get list of directories
+        dir_list = get_directories(ip_address, media_type)
+        print(prefix_str + f"{len(dir_list)} directories")
 
-            # check that the request succeeded
-            if (not dir_dict['success']):
-                exit(prefix_str + "failed to get list of directories")
-
-            # check response includes 'data'
-            if ('data' not in dir_dict.keys()):
-                exit(prefix_str + "could not get list of directories, no 'data' in response")
-            dir_dict_data = dir_dict['data']
-
-            # check response includes 'directories'
-            if ('directories' not in dir_dict_data.keys()):
-                exit(prefix_str + "could not get list of directories, no 'directories' in response")
-            dir_dict_data_directories = dir_dict_data['directories']
-
-            # create list of directories from 'path' values
-            dir_list = []
-            for dir in dir_dict_data_directories:
-                if ('path' in dir.keys()):
-                    dir_list.append(dir['path'])
-            print(prefix_str + f"{len(dir_list)} directories")
-
-            # get list of files in each directory
-            for dir_path in dir_list:
-                filenames_url = get_filelist_url(ip_address, media_type, dir_path)
-                with urlopen(filenames_url) as get_filenames_url:
-                    filename_dict = json.load(get_filenames_url)
-
-                    # check that the request succeeded
-                    if (not filename_dict['success']):
-                        exit(prefix_str + "failed to get list of files")
-
-                    # check response includes 'data'
-                    if ('data' not in filename_dict.keys()):
-                        exit(prefix_str + "could not get list of files, no 'data' in response")
-                    filename_dict_data = filename_dict['data']
-
-                    # check response includes 'list'
-                    if ('list' not in filename_dict_data.keys()):
-                        exit(prefix_str + "could not get list of files, no 'list' in response")
-                    filename_dict_data_list = filename_dict_data['list']
-                    print(prefix_str + f"{len(filename_dict_data_list)} files")
-
-                    # download each image
-                    for fileinfo in filename_dict_data_list:
-                        if ('name' not in fileinfo.keys() or 'url' not in fileinfo.keys()):
-                            exit(prefix_str + "could not get list of files, no 'name' or 'url' in response")
-                        filename = fileinfo['name']
-                        file_url = fileinfo['url']
-
-                        # correct incorrect ip address in returned url
-                        file_url_fixed = file_url.replace(ip_address_default, ip_address)
-
-                        # download file
-                        print(prefix_str + f"downloading {filename} from {file_url_fixed}")
-                        dest_filename = os.path.join(dest_dir, filename)
-                        try:
-                            urlretrieve(file_url_fixed, dest_filename)
-                        except (URLError, HTTPError) as e:
-                            print(prefix_str + f"failed to download {filename}: {e}")
+        # download files from each directory
+        for dir_path in dir_list:
+            download_files_from_directory(ip_address, media_type, dest_dir, dir_path)
 
 
 # main function

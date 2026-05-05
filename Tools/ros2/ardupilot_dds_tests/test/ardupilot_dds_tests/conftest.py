@@ -32,6 +32,10 @@ from ardupilot_sitl.launch import MicroRosAgentLaunch
 from ardupilot_sitl.launch import MAVProxyLaunch
 from ardupilot_sitl.launch import SITLLaunch
 
+# Constants for parameter file names
+COPTER_PARM = "copter.parm"
+DDS_UDP_PARM = "dds_udp.parm"
+
 
 @pytest.fixture(scope="function")
 def device_dir(tmp_path_factory):
@@ -136,7 +140,7 @@ def sitl_copter_dds_serial(device_dir, virtual_ports, micro_ros_agent_serial, ma
                     get_package_share_directory("ardupilot_sitl"),
                     "config",
                     "default_params",
-                    "copter.parm",
+                    COPTER_PARM,
                 )
             )
             + ","
@@ -190,7 +194,7 @@ def sitl_copter_dds_udp(micro_ros_agent_udp, mavproxy):
                     get_package_share_directory("ardupilot_sitl"),
                     "config",
                     "default_params",
-                    "copter.parm",
+                    COPTER_PARM,
                 )
             )
             + ","
@@ -199,7 +203,7 @@ def sitl_copter_dds_udp(micro_ros_agent_udp, mavproxy):
                     get_package_share_directory("ardupilot_sitl"),
                     "config",
                     "default_params",
-                    "dds_udp.parm",
+                    DDS_UDP_PARM,
                 )
             ),
         }.items(),
@@ -242,7 +246,7 @@ def sitl_copter_dds_udp_use_ns(micro_ros_agent_udp, mavproxy):
                     get_package_share_directory("ardupilot_sitl"),
                     "config",
                     "default_params",
-                    "copter.parm",
+                    COPTER_PARM,
                 )
             )
             + ","
@@ -251,7 +255,7 @@ def sitl_copter_dds_udp_use_ns(micro_ros_agent_udp, mavproxy):
                     get_package_share_directory("ardupilot_sitl"),
                     "config",
                     "default_params",
-                    "dds_udp.parm",
+                    DDS_UDP_PARM,
                 )
             )
             + ","
@@ -373,7 +377,7 @@ def sitl_plane_dds_udp(device_dir, virtual_ports, micro_ros_agent_udp, mavproxy)
                     get_package_share_directory("ardupilot_sitl"),
                     "config",
                     "default_params",
-                    "dds_udp.parm",
+                    DDS_UDP_PARM,
                 )
             ),
         }.items(),
